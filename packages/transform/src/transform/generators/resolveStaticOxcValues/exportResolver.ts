@@ -21,6 +21,7 @@ import {
 } from './exportTargets';
 import { resolveObjectAssignStaticExport } from './objectAssignStaticExport';
 import { resolveProcessorStaticExport } from './processorStaticExport';
+import { resolveStarExport } from './starExports';
 import { bindStaticResolvedValue } from './staticExpression';
 import { collectStaticExpressionDependencies } from './staticExpressionDependencies';
 import type { ImportBinding, StaticExportResult } from './types';
@@ -175,14 +176,43 @@ export function* resolveStaticExport(
 
   const target = findExportTarget(program, exportedName);
   if (!target) {
+    const table = getOxcExportTable(program);
+    const star =
+      table.starSources.length > 0 &&
+      exportedName !== 'default' &&
+      exportedName !== '*' &&
+      !table.exports.has(exportedName)
+        ? yield* resolveStarExport(action, filename, table, exportedName)
+        : null;
+    const resolved = star?.origin
+      ? yield* resolveStaticExport(
+          action,
+          star.origin,
+          exportedName,
+          stack,
+          memo
+        )
+      : null;
     debugStaticResolve(action, {
+      dependency: star?.origin,
       exported: exportedName,
       filename,
       phase: 'export',
-      reason: 'no-export-target',
-      status: 'rejected',
+      reason: resolved
+        ? 'star-export'
+        : star?.reason ?? (star ? 'resolve-failed' : 'no-export-target'),
+      status: resolved ? 'resolved' : 'rejected',
     });
-    return finish(null);
+    if (!star || !resolved) {
+      return finish(null);
+    }
+
+    return finish({
+      ...resolved,
+      dependencies: [
+        ...new Set([filename, ...star.checked, ...resolved.dependencies]),
+      ],
+    });
   }
 
   if (target.kind === 'import') {
