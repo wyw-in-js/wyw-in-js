@@ -65,7 +65,7 @@ export const isOpaqueRuntimeComponentExpression = (
   opaqueImportNames: Set<string> = new Set(),
   seen: Set<string> = new Set()
 ): boolean => {
-  const imports = getOxcExportTable(program).imports;
+  const { imports } = getOxcExportTable(program);
   const unwrapped = unwrapExpression(expr);
 
   if (isStaticMetaObjectExpression(unwrapped)) {
@@ -279,7 +279,7 @@ export function* resolveExportAsOpaqueRuntimeImport(
     return resolved;
   }
 
-  const imports = getOxcExportTable(program).imports;
+  const { imports } = getOxcExportTable(program);
   const referencedNames = new Set<string>();
   collectOpaqueRuntimeReferenceNames(
     program,
@@ -429,7 +429,7 @@ export function* collectOpaqueRuntimeImportProof(
     };
   }
 
-  const imports = getOxcExportTable(program).imports;
+  const { imports } = getOxcExportTable(program);
   const referencedNames = new Set<string>();
   extendsExpressions.forEach((extendsExpression) =>
     collectOpaqueRuntimeReferenceNames(

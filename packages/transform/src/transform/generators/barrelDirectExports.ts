@@ -1,5 +1,5 @@
 import { Entrypoint } from '../Entrypoint';
-import type { ITransformAction, Services } from '../types';
+import type { ITransformAction, Services, SyncScenarioFor } from '../types';
 import { IgnoredModuleExportsError } from './getExports';
 
 export type DirectExports = {
@@ -17,7 +17,7 @@ export function* getDirectExportsForFile(
   this: ITransformAction,
   services: Services,
   filename: string
-): Generator<any, DirectExports, any> {
+): SyncScenarioFor<DirectExports> {
   const entrypoint = Entrypoint.createRoot(
     services,
     filename,

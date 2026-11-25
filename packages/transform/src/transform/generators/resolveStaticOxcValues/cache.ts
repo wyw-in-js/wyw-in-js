@@ -206,7 +206,10 @@ export const getStaticExportCachedResult = (
   // Bounded retry: until the attempt counter has been bumped enough times
   // that we accept the refusal as stable, treat it as a cache miss so the
   // caller re-walks. The counter is updated in setStaticExportCachedResult.
-  if ('attempts' in cached && cached.attempts < STATIC_EXPORT_MAX_NULL_ATTEMPTS) {
+  if (
+    'attempts' in cached &&
+    cached.attempts < STATIC_EXPORT_MAX_NULL_ATTEMPTS
+  ) {
     return undefined;
   }
 
@@ -237,7 +240,9 @@ export const setStaticExportCachedResult = (
   if (isStaticExportRefusal(result)) {
     const existing = cache.get(filename, cacheKey);
     const attempts =
-      existing && 'attempts' in existing && isEntryFor(existing, filename, codeHash)
+      existing &&
+      'attempts' in existing &&
+      isEntryFor(existing, filename, codeHash)
         ? existing.attempts + 1
         : 1;
     cache.set(filename, cacheKey, {

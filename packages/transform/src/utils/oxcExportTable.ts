@@ -168,29 +168,6 @@ const addImportDeclaration = (
   }
 };
 
-const addExportedVariables = (
-  draft: TableDraft,
-  declaration: VariableDeclaration
-): void => {
-  for (const declarator of declaration.declarations) {
-    if (declarator.id.type !== 'Identifier') {
-      collectPatternNames(declarator.id).forEach((name) =>
-        setExport(draft, name, { kind: 'opaque' })
-      );
-      continue;
-    }
-
-    const localName = declarator.id.name;
-    setExport(
-      draft,
-      localName,
-      declarator.init
-        ? { init: declarator.init, kind: 'declaration', localName }
-        : { kind: 'opaque' }
-    );
-  }
-};
-
 const collectPatternNames = (node: Node): string[] => {
   switch (node.type) {
     case 'Identifier':
@@ -211,6 +188,29 @@ const collectPatternNames = (node: Node): string[] => {
       );
     default:
       return [];
+  }
+};
+
+const addExportedVariables = (
+  draft: TableDraft,
+  declaration: VariableDeclaration
+): void => {
+  for (const declarator of declaration.declarations) {
+    if (declarator.id.type !== 'Identifier') {
+      collectPatternNames(declarator.id).forEach((name) =>
+        setExport(draft, name, { kind: 'opaque' })
+      );
+      continue;
+    }
+
+    const localName = declarator.id.name;
+    setExport(
+      draft,
+      localName,
+      declarator.init
+        ? { init: declarator.init, kind: 'declaration', localName }
+        : { kind: 'opaque' }
+    );
   }
 };
 
@@ -301,11 +301,7 @@ const resolvePendingLocals = (draft: TableDraft): void => {
   for (const { exported, localName } of draft.pendingLocals) {
     const entry = draft.exports.get(exported);
     const binding = draft.imports.get(localName);
-    if (
-      binding &&
-      entry?.kind === 'local' &&
-      entry.localName === localName
-    ) {
+    if (binding && entry?.kind === 'local' && entry.localName === localName) {
       draft.exports.set(exported, {
         imported: binding.imported,
         kind: 'reexport',

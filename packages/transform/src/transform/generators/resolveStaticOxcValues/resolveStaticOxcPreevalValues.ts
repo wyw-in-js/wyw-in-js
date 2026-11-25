@@ -27,10 +27,7 @@ import {
 } from './processorStaticModel';
 import { resolveExecuteOxcSideEffectProvenance } from './resolveExecuteOxcSideEffectProvenance';
 import { runtimeCallbackPlaceholder } from './staticExpression';
-import type {
-  StaticExportMemo,
-  StaticExportResult,
-} from './types';
+import type { StaticExportMemo, StaticExportResult } from './types';
 
 export function* resolveStaticOxcPreevalValues(
   this: ITransformAction
