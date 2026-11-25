@@ -37,6 +37,23 @@ export type StaticExportResult = {
   value: unknown;
 };
 
+// A failed export resolution, with the files it read: the export file, the
+// files of the chain links and every star source it checked. An edit of any
+// of them can change the answer.
+export type StaticExportRefusal = {
+  dependencies: string[];
+  refused: true;
+};
+
+export type StaticExportOutcome = StaticExportRefusal | StaticExportResult;
+
+// Outcomes of one resolution, keyed by `${filename}\0${exportedName}`.
+export type StaticExportMemo = Map<string, StaticExportOutcome>;
+
+export const isStaticExportRefusal = (
+  outcome: StaticExportOutcome
+): outcome is StaticExportRefusal => 'refused' in outcome;
+
 // Static cache entries keep one version per file: an entry answers only the
 // content hash and the raw request name (query included) it was computed for.
 export type StaticFileAnalysis = {
@@ -58,20 +75,21 @@ export type StaticMetadataPreevalCacheEntry = {
   result: ReturnType<typeof runOxcPreevalStage> | null;
 };
 
-// Null entries carry an attempt counter so we can retry a bounded number of
-// times before accepting the failure as stable. This avoids both:
+// Both kinds of entry are current only while the files they read keep their
+// hashes. Refusals also carry an attempt counter so we can retry a bounded
+// number of times before accepting the failure as stable. This avoids both:
 // (a) poisoning the cache forever from a transient resolver failure
 // (b) thundering-herd retries where every consumer re-walks a stable miss
 export type StaticExportCacheEntry = {
   codeHash: string;
+  dependencyHashes: Map<string, string>;
   filename: string;
 } & (
   | {
       attempts: number;
-      result: null;
+      result: StaticExportRefusal;
     }
   | {
-      dependencyHashes: Map<string, string>;
       result: StaticExportResult;
     }
 );
@@ -148,7 +166,7 @@ export type ResolveStaticImportValue = (
   importer: string,
   binding: Pick<ImportBinding, 'imported' | 'source'>,
   stack: Set<string>,
-  memo: Map<string, StaticExportResult | null>
+  memo: StaticExportMemo
 ) => SyncScenarioFor<StaticExportResult | null>;
 
 export type ResolveStaticExportValue = (
@@ -156,7 +174,7 @@ export type ResolveStaticExportValue = (
   filename: string,
   exportedName: string,
   stack: Set<string>,
-  memo: Map<string, StaticExportResult | null>
+  memo: StaticExportMemo
 ) => SyncScenarioFor<StaticExportResult | null>;
 
 export type StaticExportResolverContext = {

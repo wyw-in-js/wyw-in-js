@@ -14,12 +14,15 @@ import type { ITransformAction } from '../../types';
 import { isEnvDisabled, parseProgram } from './environment';
 import type {
   StaticExportCacheEntry,
-  StaticExportResult,
+  StaticExportOutcome,
   StaticFileAnalysis,
   StaticFileHashCacheEntry,
   StaticMetadataPreevalCacheEntry,
 } from './types';
-import { STATIC_EXPORT_MAX_NULL_ATTEMPTS } from './types';
+import {
+  isStaticExportRefusal,
+  STATIC_EXPORT_MAX_NULL_ATTEMPTS,
+} from './types';
 
 // The stores belong to the transform cache collection, which forgets a file's
 // entries in invalidateForFile. Within a file, an entry is keyed without the
@@ -183,7 +186,7 @@ export const getStaticExportCachedResult = (
   filename: string,
   exportedName: string,
   codeHash: string
-): StaticExportResult | null | undefined => {
+): StaticExportOutcome | undefined => {
   if (!isStaticResolveCacheEnabled()) {
     return undefined;
   }
@@ -195,22 +198,19 @@ export const getStaticExportCachedResult = (
     return undefined;
   }
 
-  if (cached.result === null) {
-    // Bounded retry: until the attempt counter has been bumped enough times
-    // that we accept the null as stable, treat it as a cache miss so the
-    // caller re-walks. The counter is updated in setStaticExportCachedResult.
-    if (cached.attempts < STATIC_EXPORT_MAX_NULL_ATTEMPTS) {
-      return undefined;
-    }
-    return null;
+  if (!areStaticDependencyHashesCurrent(action, cached.dependencyHashes)) {
+    cache.delete(filename, cacheKey);
+    return undefined;
   }
 
-  if (areStaticDependencyHashesCurrent(action, cached.dependencyHashes)) {
-    return cached.result;
+  // Bounded retry: until the attempt counter has been bumped enough times
+  // that we accept the refusal as stable, treat it as a cache miss so the
+  // caller re-walks. The counter is updated in setStaticExportCachedResult.
+  if ('attempts' in cached && cached.attempts < STATIC_EXPORT_MAX_NULL_ATTEMPTS) {
+    return undefined;
   }
 
-  cache.delete(filename, cacheKey);
-  return undefined;
+  return cached.result;
 };
 
 export const setStaticExportCachedResult = (
@@ -218,7 +218,7 @@ export const setStaticExportCachedResult = (
   filename: string,
   exportedName: string,
   codeHash: string,
-  result: StaticExportResult | null
+  result: StaticExportOutcome
 ): void => {
   if (!isStaticResolveCacheEnabled()) {
     return;
@@ -226,28 +226,27 @@ export const setStaticExportCachedResult = (
 
   const cache = staticExportResultCache(action);
   const cacheKey = staticExportCacheKey(action, filename, exportedName);
-  if (!result) {
-    const existing = cache.get(filename, cacheKey);
-    const attempts =
-      existing &&
-      existing.result === null &&
-      isEntryFor(existing, filename, codeHash)
-        ? existing.attempts + 1
-        : 1;
-    cache.set(filename, cacheKey, {
-      attempts,
-      codeHash,
-      filename,
-      result: null,
-    });
-    return;
-  }
-
   const dependencyHashes = collectStaticDependencyHashes(
     action,
     result.dependencies
   );
   if (!dependencyHashes) {
+    return;
+  }
+
+  if (isStaticExportRefusal(result)) {
+    const existing = cache.get(filename, cacheKey);
+    const attempts =
+      existing && 'attempts' in existing && isEntryFor(existing, filename, codeHash)
+        ? existing.attempts + 1
+        : 1;
+    cache.set(filename, cacheKey, {
+      attempts,
+      codeHash,
+      dependencyHashes,
+      filename,
+      result,
+    });
     return;
   }
 
