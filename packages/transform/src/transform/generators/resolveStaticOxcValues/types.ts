@@ -47,8 +47,19 @@ export type StaticExportRefusal = {
 
 export type StaticExportOutcome = StaticExportRefusal | StaticExportResult;
 
-// Outcomes of one resolution, keyed by `${filename}\0${exportedName}`.
-export type StaticExportMemo = Map<string, StaticExportOutcome>;
+// The memo of one resolution: the outcome of each export, keyed by
+// `${filename}\0${exportedName}`, and the resolved file of each `export *`
+// source, keyed by `${importer}\0${source}` (null when it does not resolve).
+// Resolving a source does not depend on the name looked up through it.
+export type StaticExportMemo = {
+  outcomes: Map<string, StaticExportOutcome>;
+  starSources: Map<string, string | null>;
+};
+
+export const createStaticExportMemo = (): StaticExportMemo => ({
+  outcomes: new Map(),
+  starSources: new Map(),
+});
 
 export const isStaticExportRefusal = (
   outcome: StaticExportOutcome

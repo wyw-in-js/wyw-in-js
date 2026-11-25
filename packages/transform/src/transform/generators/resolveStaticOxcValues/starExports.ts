@@ -7,6 +7,7 @@ import {
 import type { ITransformAction, SyncScenarioFor } from '../../types';
 import { getStaticFileAnalysis } from './cache';
 import { resolveDependency } from './dependencies';
+import type { StaticExportMemo } from './types';
 
 export type StarExportRefusalReason =
   | 'ambiguous-star-export'
@@ -33,12 +34,16 @@ export type StarExportOutcome = {
  * known, so it could make the name ambiguous.
  *
  * `default` is never exported through `export *`; the caller does not ask.
+ *
+ * `resolutions` holds the resolved star sources of one resolution, so that
+ * looking up another name does not resolve the same source again.
  */
 export function* resolveStarExport(
   action: ITransformAction,
   filename: string,
   table: OxcExportTable,
-  exportedName: string
+  exportedName: string,
+  resolutions: StaticExportMemo['starSources']
 ): SyncScenarioFor<StarExportOutcome> {
   const checked: string[] = [];
   const visited = new Set<string>([filename]);
@@ -49,13 +54,19 @@ export function* resolveStarExport(
 
   for (let next = pending.shift(); next; next = pending.shift()) {
     for (const source of next.table.starSources) {
-      const dependency = yield* resolveDependency(
-        action,
-        next.importer,
-        source,
-        exportedName
-      );
-      const resolved = dependency?.resolved;
+      const key = `${next.importer}\0${source}`;
+      let resolved = resolutions.get(key);
+      if (resolved === undefined) {
+        const dependency = yield* resolveDependency(
+          action,
+          next.importer,
+          source,
+          exportedName
+        );
+        resolved = dependency?.resolved || null;
+        resolutions.set(key, resolved);
+      }
+
       if (!resolved) {
         return { checked, reason: 'opaque-star-source' };
       }
