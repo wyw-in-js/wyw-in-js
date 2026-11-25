@@ -8,7 +8,6 @@ import type {
   Expression,
   ImportDeclaration,
   ModuleExportName,
-  Node,
   Program,
   VariableDeclaration,
 } from 'oxc-parser';
@@ -17,6 +16,7 @@ import {
   cacheOxcExportTable,
   getCachedOxcExportTable,
 } from './collectOxcExportsAndImportsCache';
+import { collectOxcPatternIdentifierNames } from './oxc/patterns';
 import {
   isTypeOnlyImport,
   isTypeOnlyImportSpecifier,
@@ -168,36 +168,13 @@ const addImportDeclaration = (
   }
 };
 
-const collectPatternNames = (node: Node): string[] => {
-  switch (node.type) {
-    case 'Identifier':
-      return [node.name];
-    case 'AssignmentPattern':
-      return collectPatternNames(node.left);
-    case 'RestElement':
-      return collectPatternNames(node.argument);
-    case 'ArrayPattern':
-      return node.elements.flatMap((element) =>
-        element ? collectPatternNames(element) : []
-      );
-    case 'ObjectPattern':
-      return node.properties.flatMap((property) =>
-        collectPatternNames(
-          property.type === 'RestElement' ? property.argument : property.value
-        )
-      );
-    default:
-      return [];
-  }
-};
-
 const addExportedVariables = (
   draft: TableDraft,
   declaration: VariableDeclaration
 ): void => {
   for (const declarator of declaration.declarations) {
     if (declarator.id.type !== 'Identifier') {
-      collectPatternNames(declarator.id).forEach((name) =>
+      collectOxcPatternIdentifierNames(declarator.id).forEach((name) =>
         setExport(draft, name, { kind: 'opaque' })
       );
       continue;
