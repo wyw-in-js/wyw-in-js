@@ -1,173 +1,59 @@
 /* eslint-disable no-restricted-syntax,no-continue,@typescript-eslint/no-use-before-define */
 
 import type {
-  ExportSpecifier,
   Expression,
   Node,
   Program,
   VariableDeclaration,
 } from 'oxc-parser';
 
+import { getOxcExportTable } from '../../../utils/oxcExportTable';
 import { collectLocalConstExpressions } from './programAnalysis';
-import {
-  collectImportBindings,
-  moduleExportName,
-  unwrapExpression,
-} from './staticExpression';
+import { unwrapExpression } from './staticExpression';
 import type { ExportTarget } from './types';
 
-export const getExportSpecifierNames = (
-  specifier: ExportSpecifier
-): { exported: string; local: string } => ({
-  exported: moduleExportName(specifier.exported),
-  local: moduleExportName(specifier.local),
-});
-
+/**
+ * The target of an explicit export of `program`, read from its export table.
+ * A name that only `export *` provides has no target here.
+ */
 export const findExportTarget = (
   program: Program,
   exportedName: string
 ): ExportTarget | null => {
-  const imports = collectImportBindings(program);
-  const locals = collectLocalConstExpressions(program);
+  const entry = getOxcExportTable(program).exports.get(exportedName);
 
-  for (const statement of program.body) {
-    if (statement.type === 'ExportNamedDeclaration') {
-      if (statement.source) {
-        for (const specifier of statement.specifiers) {
-          if (specifier.type !== 'ExportSpecifier') {
-            continue;
-          }
-
-          const names = getExportSpecifierNames(specifier);
-          if (names.exported === exportedName) {
-            return {
-              imported: names.local,
-              kind: 'import',
-              source: statement.source.value,
-            };
-          }
-        }
-
-        continue;
-      }
-
-      if (statement.declaration?.type === 'VariableDeclaration') {
-        for (const declarator of statement.declaration.declarations) {
-          if (
-            declarator.id.type === 'Identifier' &&
-            declarator.id.name === exportedName &&
-            declarator.init
-          ) {
-            return {
-              expression: declarator.init,
-              kind: 'expression',
-              localName: declarator.id.name,
-            };
-          }
-        }
-
-        continue;
-      }
-
-      for (const specifier of statement.specifiers) {
-        if (specifier.type !== 'ExportSpecifier') {
-          continue;
-        }
-
-        const names = getExportSpecifierNames(specifier);
-        if (names.exported !== exportedName) {
-          continue;
-        }
-
-        const importBinding = imports.get(names.local);
-        if (importBinding) {
-          return {
-            imported: importBinding.imported,
-            kind: 'import',
-            source: importBinding.source,
-          };
-        }
-
-        const local = locals.get(names.local);
-        if (local) {
-          return {
-            expression: local,
-            kind: 'expression',
-            localName: names.local,
-          };
-        }
-      }
-    }
-
-    if (
-      exportedName === 'default' &&
-      statement.type === 'ExportDefaultDeclaration'
-    ) {
-      const { declaration } = statement;
-      if (declaration.type === 'Identifier') {
-        const importBinding = imports.get(declaration.name);
-        if (importBinding) {
-          return {
-            imported: importBinding.imported,
-            kind: 'import',
-            source: importBinding.source,
-          };
-        }
-
-        const local = locals.get(declaration.name);
-        if (local) {
-          return {
-            expression: local,
-            kind: 'expression',
-            localName: declaration.name,
-          };
-        }
-
-        return null;
-      }
-
+  switch (entry?.kind) {
+    case 'declaration':
       return {
-        expression: declaration as Expression,
+        expression: entry.init,
         kind: 'expression',
+        localName: entry.localName,
       };
+    case 'reexport':
+      return entry.imported === '*'
+        ? null
+        : { imported: entry.imported, kind: 'import', source: entry.source };
+    case 'local': {
+      const local = collectLocalConstExpressions(program).get(entry.localName);
+      return local
+        ? { expression: local, kind: 'expression', localName: entry.localName }
+        : null;
     }
+    case 'default-expression':
+      return { expression: entry.expression as Expression, kind: 'expression' };
+    default:
+      return null;
   }
-
-  return null;
 };
 
 export const exportedLocalName = (
   program: Program,
   exportedName: string
 ): string | null => {
-  for (const statement of program.body) {
-    if (statement.type === 'ExportNamedDeclaration') {
-      if (statement.source || statement.declaration) {
-        continue;
-      }
-
-      for (const specifier of statement.specifiers) {
-        if (specifier.type !== 'ExportSpecifier') {
-          continue;
-        }
-
-        const names = getExportSpecifierNames(specifier);
-        if (names.exported === exportedName) {
-          return names.local;
-        }
-      }
-    }
-
-    if (
-      exportedName === 'default' &&
-      statement.type === 'ExportDefaultDeclaration' &&
-      statement.declaration.type === 'Identifier'
-    ) {
-      return statement.declaration.name;
-    }
-  }
-
-  return null;
+  const entry = getOxcExportTable(program).exports.get(exportedName);
+  return entry?.kind === 'local' || entry?.kind === 'reexport'
+    ? entry.localName ?? null
+    : null;
 };
 
 export const isIdentifierNamed = (node: Node, name: string): boolean =>
@@ -356,8 +242,10 @@ export const isEnumVarDeclaration = (
       declarator.id.type === 'Identifier' && declarator.init === null
   );
 
-export const isTypeScriptEnumOnlyModule = (program: Program): boolean =>
-  program.body.every((statement) => {
+// Every statement declares or fills an enum, or exports; every export names a
+// local binding.
+export const isTypeScriptEnumOnlyModule = (program: Program): boolean => {
+  const onlyEnumStatements = program.body.every((statement) => {
     if (isEnumVarDeclaration(statement)) {
       return true;
     }
@@ -367,19 +255,18 @@ export const isTypeScriptEnumOnlyModule = (program: Program): boolean =>
       return collectEnumIifeAssignments(statement, localName) !== null;
     }
 
-    if (statement.type === 'ExportDefaultDeclaration') {
-      return statement.declaration.type === 'Identifier';
-    }
-
     return (
-      statement.type === 'ExportNamedDeclaration' &&
-      !statement.source &&
-      !statement.declaration &&
-      statement.specifiers.every(
-        (specifier) => specifier.type === 'ExportSpecifier'
-      )
+      statement.type === 'ExportDefaultDeclaration' ||
+      statement.type === 'ExportNamedDeclaration'
     );
   });
+  if (!onlyEnumStatements) {
+    return false;
+  }
+
+  const table = getOxcExportTable(program);
+  return [...table.exports.values()].every((entry) => entry.kind === 'local');
+};
 
 export const typeScriptEnumStaticExportValue = (
   program: Program,
