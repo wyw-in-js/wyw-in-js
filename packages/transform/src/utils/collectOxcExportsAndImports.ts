@@ -8,14 +8,12 @@ import type {
   ExportAllDeclaration,
   ExportDefaultDeclaration,
   ExportNamedDeclaration,
-  ExportSpecifier,
   Expression,
   ExpressionStatement,
   Function as OxcFunction,
   ImportDeclaration,
   ImportExpression,
   MemberExpression,
-  ModuleExportName,
   Node,
   ObjectExpression,
   ObjectPattern,
@@ -36,6 +34,7 @@ import {
   type OxcLocal,
 } from './collectOxcExportsAndImportsCache';
 import { isOxcRuntimeReferenceIdentifier } from './oxc/lexicalScopes';
+import { isTypeOnlyExport, nameFromModuleExport } from './oxcExportTable';
 import {
   isTypeOnlyImport,
   isTypeOnlyImportSpecifier,
@@ -114,9 +113,6 @@ const localFromNode = (node: Node, code: string, name?: string): OxcLocal => ({
   name: name ?? (node.type === 'Identifier' ? node.name : undefined),
   start: node.start,
 });
-
-const nameFromModuleExport = (node: ModuleExportName): string =>
-  node.type === 'Literal' ? node.value : node.name;
 
 const nameFromPropertyKey = (key: PropertyKey): string | null => {
   if (key.type === 'Identifier') {
@@ -208,14 +204,6 @@ const declareLocalBindingLike = (scope: Scope, node: Node): void => {
     defineBinding(scope, { kind: 'local', name })
   );
 };
-
-const isTypeOnlyExport = (
-  declaration:
-    | ExportAllDeclaration
-    | ExportDefaultDeclaration
-    | ExportNamedDeclaration
-    | ExportSpecifier
-): boolean => 'exportKind' in declaration && declaration.exportKind === 'type';
 
 const addImport = (
   state: AnalyzerState,
