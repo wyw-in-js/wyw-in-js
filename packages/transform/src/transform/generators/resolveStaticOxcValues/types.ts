@@ -37,9 +37,9 @@ export type StaticExportResult = {
   value: unknown;
 };
 
-// A failed export resolution, with the files it read: the export file, the
-// files of the chain links and every star source it checked. An edit of any
-// of them can change the answer.
+// A failed export resolution, with the files it keeps: the export file, every
+// star source it checked and the files of the refused links of its chain. An
+// edit of any of them can change the answer.
 export type StaticExportRefusal = {
   dependencies: string[];
   refused: true;

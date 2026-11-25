@@ -132,9 +132,9 @@ function* resolveImportOutcome(
   };
 }
 
-// Resolves one export. A refusal carries every file this frame read: the
-// export file, the chain links, the star sources and the files of every
-// nested outcome, resolved or refused.
+// Resolves one export. A refusal carries the export file, the star sources
+// it checked and the files of the nested refusals; the files of a nested
+// resolved value are not kept with it.
 function* resolveExportOutcome(
   action: ITransformAction,
   filename: string,
@@ -181,8 +181,12 @@ function* resolveExportOutcome(
   const { code, codeHash, program } = analysis;
   const checked = new Set<string>([filename]);
   const track = (outcome: StaticExportOutcome): StaticExportResult | null => {
+    if (!isStaticExportRefusal(outcome)) {
+      return outcome;
+    }
+
     outcome.dependencies.forEach((item) => checked.add(item));
-    return resultOf(outcome);
+    return null;
   };
   const frame: StaticExportResolverContext = {
     *resolveImportValue(...args) {
