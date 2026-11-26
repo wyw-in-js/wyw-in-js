@@ -397,7 +397,7 @@ export class Module {
 
     let entrypoint = this.cache.get('entrypoints', filename);
     if (entrypoint && isSuperSet(entrypoint.evaluatedOnly ?? [], only)) {
-      if (this.cache.checkFreshness(filename, strippedFilename)) {
+      if (this.cache.checkFreshness(filename)) {
         entrypoint = undefined;
       }
 
@@ -457,7 +457,7 @@ export class Module {
       }
 
       if (entrypoint.evaluatedOnly?.length) {
-        if (this.cache.checkFreshness(filename, strippedFilename)) {
+        if (this.cache.checkFreshness(filename)) {
           entrypoint = undefined;
           uncachedExports = null;
         } else {

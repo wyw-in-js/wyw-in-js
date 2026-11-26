@@ -111,7 +111,7 @@ describe('processImports', () => {
 
     await asyncActionRunner(action, handlers);
 
-    expect(freshnessSpy).toHaveBeenCalledWith(depPath, depPath);
+    expect(freshnessSpy).toHaveBeenCalledWith(depPath);
     expect(createChildSpy).not.toHaveBeenCalled();
     expect(handlers.processEntrypoint).not.toHaveBeenCalled();
     expect(depEntrypoint.parents).toContain(parent);
@@ -162,7 +162,7 @@ describe('processImports', () => {
 
     await asyncActionRunner(action, handlers);
 
-    expect(freshnessSpy).toHaveBeenCalledWith(depPath, depPath);
+    expect(freshnessSpy).toHaveBeenCalledWith(depPath);
     expect(createChildSpy).not.toHaveBeenCalled();
     expect(handlers.processEntrypoint).not.toHaveBeenCalled();
     expect(evaluated.parents).toContain(parent);

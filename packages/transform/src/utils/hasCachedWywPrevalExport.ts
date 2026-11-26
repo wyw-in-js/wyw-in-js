@@ -1,7 +1,7 @@
+import { toDiskPath } from '../cache/cacheKey';
 import type { Services } from '../transform/types';
 
 import { collectOxcExportsAndImports } from './collectOxcExportsAndImports';
-import { stripQueryAndHash } from './parseRequest';
 
 type CachedEntrypointLike = {
   evaluated?: boolean;
@@ -24,7 +24,7 @@ export const hasCachedWywPrevalExport = (
     return knownExports.includes('__wywPreval') || knownExports.includes('*');
   }
 
-  const filename = stripQueryAndHash(resolved);
+  const filename = toDiskPath(resolved);
   const code =
     cached?.initialCode ??
     cached?.loadedAndParsed?.code ??

@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import type { BigIntStats, Stats } from 'node:fs';
 
+import type { DiskPath } from './cacheKey';
+
 /**
  * The stat fields that the freshness fingerprint reads (see `toFileStat`). A
  * stat without `mtimeNs` is read with millisecond precision.
@@ -16,8 +18,8 @@ export type CacheFileStats =
  */
 export interface CacheFileSystem {
   /** The text of a file, decoded as UTF-8. */
-  readFile(path: string): string;
-  stat(path: string): CacheFileStats;
+  readFile(path: DiskPath): string;
+  stat(path: DiskPath): CacheFileStats;
 }
 
 /** The disk of this process. Holds no state. */

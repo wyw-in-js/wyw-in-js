@@ -12,7 +12,6 @@ import {
 } from '../../utils/hasCachedWywPrevalExport';
 import { isAborted } from '../actions/AbortError';
 import { toImportKey } from '../../utils/importOverrides';
-import { stripQueryAndHash } from '../../utils/parseRequest';
 import { isSuperSet, mergeOnly } from '../Entrypoint.helpers';
 import { hasLoop } from '../hasLoop';
 
@@ -106,7 +105,7 @@ export function* processImports(
       (cached.evaluated || canReuseTransformedDependency) &&
       isSuperSet(cached.only, requiredOnly) &&
       !hasLoop(resolved, this.entrypoint) &&
-      !this.services.cache.checkFreshness(resolved, stripQueryAndHash(resolved))
+      !this.services.cache.checkFreshness(resolved)
     ) {
       if (Array.isArray(cached.parents)) {
         if (

@@ -1,6 +1,6 @@
 import { hashContent } from '../utils/contentHash';
-import { stripQueryAndHash } from '../utils/parseRequest';
 
+import { toDiskPath } from './cacheKey';
 import type { CacheFileSystem } from './fileSystem';
 
 /** The content hash of a file's bytes on disk, if they can be read. */
@@ -9,7 +9,7 @@ export const hashDiskContent = (
   filename: string
 ): string | undefined => {
   try {
-    return hashContent(fileSystem.readFile(stripQueryAndHash(filename)));
+    return hashContent(fileSystem.readFile(toDiskPath(filename)));
   } catch {
     return undefined;
   }

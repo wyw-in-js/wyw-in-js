@@ -3,11 +3,11 @@ import { dirname, extname, isAbsolute } from 'path';
 import type { Debugger, EvalRule, Evaluator } from '@wyw-in-js/shared';
 import { logger } from '@wyw-in-js/shared';
 
+import { toDiskPath } from '../cache/cacheKey';
 import { oxcShaker } from '../shaker';
 import type { ParentEntrypoint } from '../types';
 import { getFileIdx } from '../utils/getFileIdx';
 import { parseOxcProgramFresh } from '../utils/parseOxc';
-import { stripQueryAndHash } from '../utils/parseRequest';
 
 import type {
   IEntrypointCode,
@@ -67,7 +67,7 @@ export function loadAndParse(
     options: { pluginOptions },
   } = services;
 
-  const filename = stripQueryAndHash(name);
+  const filename = toDiskPath(name);
   const extension = extname(filename);
 
   if (!pluginOptions.extensions.includes(extension)) {

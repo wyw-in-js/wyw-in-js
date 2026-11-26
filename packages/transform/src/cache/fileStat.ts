@@ -1,3 +1,4 @@
+import type { DiskPath } from './cacheKey';
 import type { CacheFileStats, CacheFileSystem } from './fileSystem';
 
 export interface FileStat {
@@ -29,7 +30,7 @@ export const toFileStat = (stats: CacheFileStats): FileStat => {
 
 export const readFileStat = (
   fileSystem: CacheFileSystem,
-  filename: string
+  filename: DiskPath
 ): FileStat => toFileStat(fileSystem.stat(filename));
 
 export const isFileStatUnchanged = (

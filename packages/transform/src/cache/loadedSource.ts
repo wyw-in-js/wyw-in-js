@@ -1,7 +1,9 @@
+import { toRequestId, type RequestId } from './cacheKey';
+
 type LoadedSource = { code: string; rawHash: string | undefined };
 
 export class LoadedSources {
-  private readonly sources = new Map<string, LoadedSource>();
+  private readonly sources = new Map<RequestId, LoadedSource>();
 
   private recoveryDepth = 0;
 
@@ -19,7 +21,7 @@ export class LoadedSources {
   }
 
   public delete(filename: string): void {
-    this.sources.delete(filename);
+    this.sources.delete(toRequestId(filename));
   }
 
   public record(
@@ -27,13 +29,14 @@ export class LoadedSources {
     code: string,
     rawHash: string | undefined
   ): void {
-    if (this.sources.get(filename)?.code !== code) {
-      this.sources.set(filename, { code, rawHash });
+    const id = toRequestId(filename);
+    if (this.sources.get(id)?.code !== code) {
+      this.sources.set(id, { code, rawHash });
     }
   }
 
   public get(filename: string, rawHash: string): string | undefined {
-    const source = this.sources.get(filename);
+    const source = this.sources.get(toRequestId(filename));
     return source?.rawHash === rawHash ? source.code : undefined;
   }
 }

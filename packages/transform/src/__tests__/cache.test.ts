@@ -1,4 +1,5 @@
 import { TransformCacheCollection } from '../cache';
+import { toRequestId } from '../cache/cacheKey';
 import type { BarrelManifest } from '../transform/barrelManifest.types';
 import type { IEntrypointDependency } from '../transform/Entrypoint.types';
 import { MemoryFileSystem } from './__utils__/memoryFileSystem';
@@ -1000,13 +1001,13 @@ describe('TransformCacheCollection', () => {
     const { contentHashes } = cache;
 
     expect(cache.has('entrypoints', filename)).toBe(true);
-    expect(contentHashes.has(filename)).toBe(true);
+    expect(contentHashes.has(toRequestId(filename))).toBe(true);
 
     expect(() => {
       cache.add('entrypoints', filename, undefined as any);
     }).not.toThrow();
 
     expect(cache.has('entrypoints', filename)).toBe(false);
-    expect(contentHashes.has(filename)).toBe(false);
+    expect(contentHashes.has(toRequestId(filename))).toBe(false);
   });
 });

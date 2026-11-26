@@ -1,6 +1,15 @@
 import { logger } from '@wyw-in-js/shared';
 
+import {
+  asCacheKey,
+  toDiskPath,
+  toRequestId,
+  type CacheKey,
+  type DiskPath,
+  type RequestId,
+} from './cacheKey';
 import type { TransformCacheEpoch } from './cacheLifecycle';
+import { ContentHashes } from './contentHashes';
 import { hashDiskContent } from './diskContent';
 import { FileInvalidations } from './fileInvalidations';
 import type { CacheFileSystem } from './fileSystem';
@@ -16,7 +25,6 @@ import {
   type DependencyToCheck,
 } from './cacheTypes';
 import { hashContent } from '../utils/contentHash';
-import { stripQueryAndHash } from '../utils/parseRequest';
 
 const cacheLogger = logger.extend('cache');
 
@@ -29,31 +37,29 @@ export interface PendingUnknownGraph {
 export abstract class CacheFreshness<
   TEntrypoint extends IBaseCachedEntrypoint,
 > {
-  private readonly barrelManifestDependencies = new Map<string, Set<string>>();
+  private readonly barrelManifestDependencies = new Map<
+    CacheKey,
+    Set<RequestId>
+  >();
 
-  private contentHashes = new Map<string, { fs?: string; loaded?: string }>();
+  private readonly contentHashes = new ContentHashes();
 
   protected readonly loadedSources = new LoadedSources();
 
-  private readonly pendingContentHashSynchronizations = new Map<
-    string,
-    { hash: string; source: 'fs' | 'loaded' }
-  >();
-
-  private fileStats = new Map<string, FileStat>();
+  private fileStats = new Map<RequestId, FileStat>();
 
   protected readonly publishedEntrypoints = new Set<string>();
 
-  private readonly exportDependencies = new Map<string, Set<string>>();
+  private readonly exportDependencies = new Map<CacheKey, Set<RequestId>>();
 
   private readonly entrypointDependencySnapshots = new Map<
-    string,
+    CacheKey,
     EntrypointDependencySnapshot
   >();
 
   private invalidationVersion = 0;
 
-  private readonly changedFileVersions = new Map<string, number>();
+  private readonly changedFileVersions = new Map<DiskPath, number>();
 
   private readonly entrypointInvalidationVersions = new WeakMap<
     object,
@@ -117,7 +123,7 @@ export abstract class CacheFreshness<
       if (key === undefined) {
         this.barrelManifestDependencies.clear();
       } else {
-        this.barrelManifestDependencies.delete(this.getKey(key));
+        this.barrelManifestDependencies.delete(this.saltedKey(key));
       }
       return;
     }
@@ -126,7 +132,7 @@ export abstract class CacheFreshness<
       if (key === undefined) {
         this.exportDependencies.clear();
       } else {
-        this.exportDependencies.delete(this.getKey(key));
+        this.exportDependencies.delete(this.saltedKey(key));
       }
     }
   }
@@ -135,33 +141,32 @@ export abstract class CacheFreshness<
     this.loadedSources.clear();
     this.publishedEntrypoints.clear();
     this.entrypointDependencySnapshots.clear();
-    this.pendingContentHashSynchronizations.clear();
+    this.contentHashes.clearPendingSynchronizations();
     this.clearFreshness('all');
   }
 
   protected clearPendingContentHashSynchronizations(): void {
-    this.pendingContentHashSynchronizations.clear();
+    this.contentHashes.clearPendingSynchronizations();
   }
 
   protected forgetCacheValue(
     cacheName: 'barrelManifests' | 'entrypoints' | 'exports',
     key: string
   ): void {
-    this.contentHashes.delete(key);
+    this.contentHashes.delete(toRequestId(key));
     this.loadedSources.delete(key);
-    this.pendingContentHashSynchronizations.delete(key);
     if (cacheName === 'entrypoints') {
-      this.entrypointDependencySnapshots.delete(this.getKey(key));
+      this.entrypointDependencySnapshots.delete(this.saltedKey(key));
     }
     this.clearFreshness(cacheName, key);
   }
 
   protected migrateFreshnessKeys(remap: (key: string) => string): void {
-    const migrate = <TValue>(cache: Map<string, TValue>) => {
+    const migrate = <TValue>(cache: Map<CacheKey, TValue>) => {
       const entries = Array.from(cache.entries());
       cache.clear();
       entries.forEach(([key, value]) => {
-        cache.set(remap(key), value);
+        cache.set(asCacheKey(remap(key)), value);
       });
     };
 
@@ -177,7 +182,7 @@ export abstract class CacheFreshness<
     this.loadedSources.clear();
     this.publishedEntrypoints.clear();
     this.entrypointDependencySnapshots.clear();
-    this.pendingContentHashSynchronizations.clear();
+    this.contentHashes.clearPendingSynchronizations();
   }
 
   protected recordCachePublication(
@@ -186,7 +191,7 @@ export abstract class CacheFreshness<
     value: unknown
   ): void {
     if (cacheName === 'entrypoints') {
-      this.publishedEntrypoints.add(this.getKey(key));
+      this.publishedEntrypoints.add(this.saltedKey(key));
       if (
         value &&
         typeof value === 'object' &&
@@ -214,7 +219,7 @@ export abstract class CacheFreshness<
 
       if (typeof resolvedCode === 'string') {
         this.setContentHash(
-          key,
+          toRequestId(key),
           source,
           hashContent(resolvedCode),
           true,
@@ -224,20 +229,19 @@ export abstract class CacheFreshness<
       }
 
       const diskHash = hashDiskContent(this.fileSystem, key) ?? hashContent('');
-      this.setContentHash(key, source, diskHash, true);
+      this.setContentHash(toRequestId(key), source, diskHash, true);
       return;
     }
 
     if (cacheName === 'barrelManifests' || cacheName === 'exports') {
       const diskHash = hashDiskContent(this.fileSystem, key) ?? hashContent('');
-      this.setContentHash(key, 'fs', diskHash, true);
+      this.setContentHash(toRequestId(key), 'fs', diskHash, true);
     }
   }
 
   protected resetFreshness(): void {
     this.loadedSources.clear();
     this.contentHashes.clear();
-    this.pendingContentHashSynchronizations.clear();
     this.fileStats.clear();
     this.invalidations.clear();
     this.changedFileVersions.clear();
@@ -259,7 +263,7 @@ export abstract class CacheFreshness<
     }
 
     this.entrypointDependencySnapshots.set(
-      this.getKey(filename),
+      this.saltedKey(filename),
       createDependencySnapshot(
         entrypoint,
         this.entrypointInvalidationVersions.get(entrypoint) ?? 0
@@ -284,12 +288,12 @@ export abstract class CacheFreshness<
   }
 
   public invalidateForFile(filename: string): void {
-    this.invalidations.markExplicit(filename);
-    this.evictFile(filename);
+    this.invalidations.markExplicit(toRequestId(filename));
+    this.evictFile(toRequestId(filename));
   }
 
-  private evictFile(filename: string): void {
-    this.pendingContentHashSynchronizations.delete(filename);
+  private evictFile(filename: RequestId): void {
+    this.contentHashes.deletePendingSynchronization(filename);
     (['barrelManifests', 'entrypoints', 'exports'] as const).forEach(
       (cacheName) => {
         this.invalidateCache(cacheName, filename);
@@ -298,21 +302,21 @@ export abstract class CacheFreshness<
     this.markInvalidated(filename);
   }
 
-  private invalidateChangedFile(filename: string): void {
+  private invalidateChangedFile(filename: RequestId): void {
     this.evictFile(filename);
     this.invalidationVersion += 1;
     this.changedFileVersions.set(
-      stripQueryAndHash(filename),
+      toDiskPath(filename),
       this.invalidationVersion
     );
   }
 
   protected markInvalidated(filename: string): void {
-    this.invalidations.mark(filename);
+    this.invalidations.mark(toRequestId(filename));
   }
 
   public consumeInvalidation(filename: string): boolean {
-    return this.invalidations.consume(filename);
+    return this.invalidations.consume(toRequestId(filename));
   }
 
   public invalidateIfChanged(
@@ -325,7 +329,7 @@ export abstract class CacheFreshness<
     forceContentCheck = false
   ): boolean {
     return this.invalidateIfChangedInternal(
-      filename,
+      toRequestId(filename),
       content,
       previousVisitedFiles,
       source,
@@ -377,7 +381,7 @@ export abstract class CacheFreshness<
     }
 
     const changed = this.invalidateIfChangedInternal(
-      filename,
+      toRequestId(filename),
       content,
       undefined,
       source,
@@ -392,7 +396,7 @@ export abstract class CacheFreshness<
   }
 
   private invalidateIfChangedInternal(
-    filename: string,
+    filename: RequestId,
     content: string,
     previousVisitedFiles: Set<string> | undefined,
     source: 'fs' | 'loaded',
@@ -413,7 +417,7 @@ export abstract class CacheFreshness<
     if (
       !visitedFiles.has(filename) &&
       (fileEntrypoint ||
-        this.entrypointDependencySnapshots.has(this.getKey(filename)) ||
+        this.entrypointDependencySnapshots.has(this.saltedKey(filename)) ||
         this.hasCachedDependencies(filename))
     ) {
       visitedFiles.add(filename);
@@ -433,7 +437,7 @@ export abstract class CacheFreshness<
         if (!dependencyFilename) continue;
 
         const dependencyChanged = this.didDependencyChange(
-          dependencyFilename,
+          toRequestId(dependencyFilename),
           visitedFiles,
           changedFiles,
           dependencyChangeMemo,
@@ -475,7 +479,7 @@ export abstract class CacheFreshness<
     const otherSource = source === 'fs' ? 'loaded' : 'fs';
     const otherHash = existing?.[otherSource];
     const pendingSynchronization =
-      this.pendingContentHashSynchronizations.get(filename);
+      this.contentHashes.getPendingSynchronization(filename);
     const isExpectedSynchronization =
       previousHash !== newHash &&
       pendingSynchronization?.source === source &&
@@ -499,7 +503,7 @@ export abstract class CacheFreshness<
         !anyDepChanged &&
         source === 'loaded' &&
         previousHash === undefined &&
-        !this.changedFileVersions.has(stripQueryAndHash(filename)) &&
+        !this.changedFileVersions.has(toDiskPath(filename)) &&
         !this.invalidations.isExplicit(filename) &&
         hashDiskContent(this.fileSystem, filename) === otherHash;
       this.setContentHash(filename, source, newHash, false, content);
@@ -513,7 +517,7 @@ export abstract class CacheFreshness<
       if (contentChanged) {
         this.forgetEntrypointDependencySnapshot(filename);
         if (!isLoaderOutput) {
-          this.expectContentHashSynchronization(
+          this.contentHashes.expectSynchronization(
             filename,
             otherSource,
             otherHash,
@@ -532,23 +536,23 @@ export abstract class CacheFreshness<
   }
 
   private getEntrypointInvalidationVersion(
-    filename: string,
+    filename: RequestId,
     entrypoint?: TEntrypoint
   ): number {
     return entrypoint
       ? this.entrypointInvalidationVersions.get(entrypoint) ?? 0
-      : this.entrypointDependencySnapshots.get(this.getKey(filename))
+      : this.entrypointDependencySnapshots.get(this.saltedKey(filename))
           ?.invalidationVersion ?? this.invalidationVersion;
   }
 
   private getDependenciesToCheck(
-    filename: string,
+    filename: RequestId,
     fileEntrypoint?: TEntrypoint
   ): Map<string, DependencyToCheck> {
     const dependenciesToCheck = new Map<string, DependencyToCheck>();
     const graphDependencies = new Set<string>();
     const snapshot = this.entrypointDependencySnapshots.get(
-      this.getKey(filename)
+      this.saltedKey(filename)
     );
     const graphMayBeIncomplete = isEntrypointGraphIncomplete(fileEntrypoint);
     const sources =
@@ -601,17 +605,17 @@ export abstract class CacheFreshness<
   }
 
   private getInvalidateOnDependencyChange(
-    filename: string,
+    filename: RequestId,
     fileEntrypoint?: TEntrypoint
   ): Set<string> | undefined {
     const snapshot = this.entrypointDependencySnapshots.get(
-      this.getKey(filename)
+      this.saltedKey(filename)
     );
     return getEffectiveInvalidationDependencies(fileEntrypoint, snapshot);
   }
 
   private didDependencyChange(
-    dependencyFilename: string,
+    dependencyFilename: RequestId,
     visitedFiles: Set<string>,
     changedFiles: Set<string>,
     dependencyChangeMemo: Map<string, boolean>,
@@ -629,11 +633,11 @@ export abstract class CacheFreshness<
     if (memoized !== undefined) return memoized;
     if (visitedFiles.has(dependencyFilename)) return false;
 
-    const strippedFilename = stripQueryAndHash(dependencyFilename);
+    const diskPath = toDiskPath(dependencyFilename);
     const cachedStat = this.fileStats.get(dependencyFilename);
     const cachedEntrypoint = this.getEntrypoint(dependencyFilename);
     const hasSnapshot = this.entrypointDependencySnapshots.has(
-      this.getKey(dependencyFilename)
+      this.saltedKey(dependencyFilename)
     );
     // A read-only consumer depends on the bytes it actually read, not on
     // an analysis/in-flight module's unfinished imports. Executable edges and
@@ -643,7 +647,7 @@ export abstract class CacheFreshness<
       (cachedEntrypoint
         ? cachedEntrypoint.isProcessing === true ||
           (cachedEntrypoint.processingStarted === false && !hasSnapshot)
-        : !this.publishedEntrypoints.has(this.getKey(dependencyFilename)));
+        : !this.publishedEntrypoints.has(this.saltedKey(dependencyFilename)));
     const hasKnownGraph =
       isReadOnlyLeaf ||
       (cachedEntrypoint
@@ -660,8 +664,8 @@ export abstract class CacheFreshness<
     // Another consumer may already have refreshed this file's shared hash.
     // That does not make outputs published before its invalidation current.
     if (
-      (this.changedFileVersions.get(stripQueryAndHash(dependencyFilename)) ??
-        0) > consumerInvalidationVersion
+      (this.changedFileVersions.get(diskPath) ?? 0) >
+      consumerInvalidationVersion
     ) {
       changedFiles.add(dependencyFilename);
       return true;
@@ -670,7 +674,7 @@ export abstract class CacheFreshness<
     if (cachedStat !== undefined) {
       let currentStat: FileStat;
       try {
-        currentStat = readFileStat(this.fileSystem, strippedFilename);
+        currentStat = readFileStat(this.fileSystem, diskPath);
       } catch (error) {
         if (!isMissingFileError(error)) throw error;
         return this.recordMissingDependency(
@@ -722,7 +726,7 @@ export abstract class CacheFreshness<
             if (
               nestedDependency.resolved &&
               this.didDependencyChange(
-                nestedDependency.resolved,
+                toRequestId(nestedDependency.resolved),
                 nextVisitedFiles,
                 changedFiles,
                 dependencyChangeMemo,
@@ -766,7 +770,7 @@ export abstract class CacheFreshness<
 
     let dependencyContent: string;
     try {
-      dependencyContent = this.fileSystem.readFile(strippedFilename);
+      dependencyContent = this.fileSystem.readFile(diskPath);
     } catch (error) {
       if (!isMissingFileError(error)) throw error;
       return this.recordMissingDependency(
@@ -803,7 +807,7 @@ export abstract class CacheFreshness<
   }
 
   private recordMissingDependency(
-    filename: string,
+    filename: RequestId,
     changedFiles: Set<string>,
     memo: Map<string, boolean>,
     memoKey: string
@@ -816,17 +820,17 @@ export abstract class CacheFreshness<
   }
 
   private didFileContentHashChange(
-    filename: string,
+    filename: RequestId,
     changedFiles: Set<string>
   ): boolean {
     const previousHash = this.contentHashes.get(filename)?.fs;
     if (previousHash === undefined) return false;
-    const strippedFilename = stripQueryAndHash(filename);
+    const diskPath = toDiskPath(filename);
 
     const recordedFingerprint = this.fileStats.get(filename)?.fingerprint;
     if (recordedFingerprint) {
       try {
-        const { fingerprint } = readFileStat(this.fileSystem, strippedFilename);
+        const { fingerprint } = readFileStat(this.fileSystem, diskPath);
         if (fingerprint === recordedFingerprint) {
           return false;
         }
@@ -837,7 +841,7 @@ export abstract class CacheFreshness<
 
     let content: string;
     try {
-      content = this.fileSystem.readFile(strippedFilename);
+      content = this.fileSystem.readFile(diskPath);
     } catch (error) {
       if (!isMissingFileError(error)) throw error;
       this.invalidateChangedFile(filename);
@@ -852,7 +856,7 @@ export abstract class CacheFreshness<
     this.setContentHash(filename, 'fs', nextHash);
     this.invalidateChangedFile(filename);
     this.forgetEntrypointDependencySnapshot(filename);
-    this.expectContentHashSynchronization(
+    this.contentHashes.expectSynchronization(
       filename,
       'loaded',
       this.contentHashes.get(filename)?.loaded,
@@ -872,9 +876,11 @@ export abstract class CacheFreshness<
         ? this.barrelManifestDependencies
         : this.exportDependencies;
     const nextDependencies = new Set(
-      [...dependencies].filter((dependency) => dependency.length > 0)
+      [...dependencies]
+        .filter((dependency) => dependency.length > 0)
+        .map(toRequestId)
     );
-    const cacheKey = this.getKey(key);
+    const cacheKey = this.saltedKey(key);
     if (nextDependencies.size === 0) cache.delete(cacheKey);
     else cache.set(cacheKey, nextDependencies);
   }
@@ -890,63 +896,65 @@ export abstract class CacheFreshness<
     this.setCacheDependencies(cacheName, key, dependencies);
   }
 
-  public checkFreshness(filename: string, strippedFilename: string): boolean {
+  /**
+   * Whether the file of `filename` changed on disk since the cache saw it.
+   * Without `strippedFilename` the cache reads `filename` without its `?query`
+   * and `#hash`. A caller that passes it names the path on disk to read.
+   */
+  public checkFreshness(filename: string, strippedFilename?: string): boolean {
+    const id = toRequestId(filename);
+    const diskPath = toDiskPath(filename, strippedFilename);
     try {
-      const currentStat = readFileStat(this.fileSystem, strippedFilename);
-      if (isFileStatUnchanged(currentStat, this.fileStats.get(filename))) {
+      const currentStat = readFileStat(this.fileSystem, diskPath);
+      if (isFileStatUnchanged(currentStat, this.fileStats.get(id))) {
         return false;
       }
 
-      const content = this.fileSystem.readFile(strippedFilename);
-      this.fileStats.set(filename, currentStat);
+      const content = this.fileSystem.readFile(diskPath);
+      this.fileStats.set(id, currentStat);
       return this.invalidateIfChanged(filename, content, undefined, 'fs');
     } catch (error) {
       if (!isMissingFileError(error)) throw error;
-      this.invalidateChangedFile(filename);
-      this.forgetEntrypointDependencySnapshot(filename);
+      this.invalidateChangedFile(id);
+      this.forgetEntrypointDependencySnapshot(id);
       return true;
     }
   }
 
-  private getCachedDependencies(filename: string): Set<string> {
-    const key = this.getKey(filename);
+  private getCachedDependencies(filename: RequestId): Set<RequestId> {
+    const key = this.saltedKey(filename);
     return new Set([
       ...(this.barrelManifestDependencies.get(key) ?? []),
       ...(this.exportDependencies.get(key) ?? []),
     ]);
   }
 
-  private hasCachedDependencies(filename: string): boolean {
+  private hasCachedDependencies(filename: RequestId): boolean {
     return this.getCachedDependencies(filename).size > 0;
   }
 
-  private forgetEntrypointDependencySnapshot(filename: string): void {
-    this.entrypointDependencySnapshots.delete(this.getKey(filename));
+  private forgetEntrypointDependencySnapshot(filename: RequestId): void {
+    this.entrypointDependencySnapshots.delete(this.saltedKey(filename));
+  }
+
+  /** @internal `getKey` as a branded key; a subclass may override `getKey`. */
+  private saltedKey(key: string): CacheKey {
+    return asCacheKey(this.getKey(key));
   }
 
   private setContentHash(
-    filename: string,
+    filename: RequestId,
     source: 'fs' | 'loaded',
     hash: string,
     isPublication = false,
     loadedCode?: string
   ): void {
-    const pending = this.pendingContentHashSynchronizations.get(filename);
-    if (
-      pending?.source === source &&
-      (isPublication || pending.hash === hash)
-    ) {
-      this.pendingContentHashSynchronizations.delete(filename);
-    }
-
-    const current = this.contentHashes.get(filename);
-    // A loader may change the representation of the source. Capture the raw
-    // baseline when first accepting loaded code, rather than comparing its
-    // bytes with transformed output or trusting an unchanged timestamp later.
-    // Republishing the same loaded revision must not hide an intervening edit.
-    const captureDiskBaseline = source === 'loaded' && current?.loaded !== hash;
-    if (current) current[source] = hash;
-    else this.contentHashes.set(filename, { [source]: hash });
+    const captureDiskBaseline = this.contentHashes.set(
+      filename,
+      source,
+      hash,
+      isPublication
+    );
 
     // Virtual/missing sources have no raw baseline. A later unmatched fs
     // revision stays conservative; never infer equivalence from mtime.
@@ -972,24 +980,11 @@ export abstract class CacheFreshness<
       try {
         this.fileStats.set(
           filename,
-          readFileStat(this.fileSystem, stripQueryAndHash(filename))
+          readFileStat(this.fileSystem, toDiskPath(filename))
         );
       } catch {
         // ignore
       }
     }
-  }
-
-  private expectContentHashSynchronization(
-    filename: string,
-    source: 'fs' | 'loaded',
-    previousHash: string | undefined,
-    nextHash: string
-  ): void {
-    if (previousHash === undefined || previousHash === nextHash) return;
-    this.pendingContentHashSynchronizations.set(filename, {
-      hash: nextHash,
-      source,
-    });
   }
 }

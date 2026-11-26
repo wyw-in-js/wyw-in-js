@@ -3,12 +3,16 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { isFileStatUnchanged, toFileStat } from '../cache/fileStat';
-import { nodeFileSystem, type CacheFileSystem } from '../cache/fileSystem';
+import { nodeFileSystem, type CacheFileStats } from '../cache/fileSystem';
 import { MemoryFileSystem } from './__utils__/memoryFileSystem';
 
 type Disk = {
   cleanup(): void;
-  fileSystem: CacheFileSystem;
+  // The contract is checked on raw paths, a query included.
+  fileSystem: {
+    readFile(filename: string): string;
+    stat(filename: string): CacheFileStats;
+  };
   root: string;
   write(filename: string, content: string): void;
 };

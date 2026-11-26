@@ -1,6 +1,6 @@
+import { toDiskPath } from '../cache/cacheKey';
 import type { ParentEntrypoint } from '../types';
 import { currentPipelineObserver } from '../telemetry/observer';
-import { stripQueryAndHash } from '../utils/parseRequest';
 
 import { isSuperSet, mergeOnly } from './Entrypoint.helpers';
 import { hasLoop } from './hasLoop';
@@ -254,7 +254,7 @@ function innerCreateEntrypoint(
       ));
   } else {
     try {
-      currentCode = cache.fileSystem.readFile(stripQueryAndHash(name));
+      currentCode = cache.fileSystem.readFile(toDiskPath(name));
     } catch {
       changed = false;
     }
