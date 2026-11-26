@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-
 import type { Services } from '../transform/types';
 
 import { collectOxcExportsAndImports } from './collectOxcExportsAndImports';
@@ -30,7 +28,7 @@ export const hasCachedWywPrevalExport = (
   const code =
     cached?.initialCode ??
     cached?.loadedAndParsed?.code ??
-    fs.readFileSync(filename, 'utf-8');
+    services.cache.fileSystem.readFile(filename);
 
   let analyzed: ReturnType<typeof collectOxcExportsAndImports>;
   try {

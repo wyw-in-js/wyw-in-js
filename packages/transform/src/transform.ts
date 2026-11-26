@@ -251,7 +251,9 @@ const executeTransform = async (
     options.filename
   )
     ? partialServices.cache ?? new TransformCacheCollection()
-    : new TransformCacheCollection();
+    : new TransformCacheCollection({
+        fileSystem: partialServices.cache?.fileSystem,
+      });
   const ownsCache = configuredCache !== partialServices.cache;
   const inheritedLeases = activeCacheKeySaltLeases.getStore();
   const parentLease = findActiveCacheKeySaltLease(inheritedLeases);

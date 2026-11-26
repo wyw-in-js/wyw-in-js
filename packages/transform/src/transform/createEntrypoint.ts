@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-
 import type { ParentEntrypoint } from '../types';
 import { currentPipelineObserver } from '../telemetry/observer';
 import { stripQueryAndHash } from '../utils/parseRequest';
@@ -256,7 +254,7 @@ function innerCreateEntrypoint(
       ));
   } else {
     try {
-      currentCode = fs.readFileSync(stripQueryAndHash(name), 'utf8');
+      currentCode = cache.fileSystem.readFile(stripQueryAndHash(name));
     } catch {
       changed = false;
     }

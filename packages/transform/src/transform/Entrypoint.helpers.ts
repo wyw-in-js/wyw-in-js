@@ -1,4 +1,3 @@
-import { readFileSync } from 'fs';
 import { createRequire } from 'module';
 import { dirname, extname, isAbsolute } from 'path';
 import type { Debugger, EvalRule, Evaluator } from '@wyw-in-js/shared';
@@ -98,7 +97,7 @@ export function loadAndParse(
     }
   }
 
-  code ??= readFileSync(filename, 'utf-8');
+  code ??= services.cache.fileSystem.readFile(filename);
 
   const { action } = getMatchedRule(pluginOptions.rules, filename, code);
 

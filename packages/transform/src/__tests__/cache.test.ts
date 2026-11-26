@@ -1,8 +1,7 @@
-import fs from 'node:fs';
-
 import { TransformCacheCollection } from '../cache';
 import type { BarrelManifest } from '../transform/barrelManifest.types';
 import type { IEntrypointDependency } from '../transform/Entrypoint.types';
+import { MemoryFileSystem } from './__utils__/memoryFileSystem';
 
 // Mocking the minimal interface needed by the cache
 type MockEntrypoint = {
@@ -17,8 +16,7 @@ type MockEntrypoint = {
   name: string;
 };
 
-const mockedReadFileSync = jest.spyOn(fs, 'readFileSync');
-const mockedStatSync = jest.spyOn(fs, 'statSync');
+let fileSystem = new MemoryFileSystem();
 
 const createErrnoError = (
   code: string,
@@ -38,7 +36,7 @@ const setupCacheWithEntrypoint = (
   cache: TransformCacheCollection<MockEntrypoint>;
   entrypoint: MockEntrypoint;
 } => {
-  const cache = new TransformCacheCollection<MockEntrypoint>();
+  const cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
   const entrypoint: MockEntrypoint = {
     name: filename,
     initialCode: content,
@@ -53,20 +51,8 @@ const setupCacheWithEntrypoint = (
 };
 
 describe('TransformCacheCollection', () => {
-  afterAll(() => {
-    mockedReadFileSync.mockRestore();
-    mockedStatSync.mockRestore();
-  });
-
   beforeEach(() => {
-    mockedReadFileSync.mockReset();
-    mockedReadFileSync.mockImplementation(() => {
-      throw new Error('Unexpected readFileSync call.');
-    });
-    mockedStatSync.mockReset();
-    mockedStatSync.mockImplementation(() => {
-      throw createErrnoError('ENOENT');
-    });
+    fileSystem = new MemoryFileSystem();
   });
 
   describe('invalidateIfChanged', () => {
@@ -84,7 +70,7 @@ describe('TransformCacheCollection', () => {
     it('stores content hashes for filesystem-loaded entrypoints', () => {
       const filename = 'fs.js';
       const content = 'export const value = 1;';
-      const cache = new TransformCacheCollection();
+      const cache = new TransformCacheCollection({ fileSystem });
 
       cache.add('entrypoints', filename, {
         dependencies: new Map(),
@@ -248,13 +234,8 @@ describe('TransformCacheCollection', () => {
       cache.add('entrypoints', depName, depEntrypoint as any);
       cache.invalidateIfChanged(depName, depContent, undefined, 'fs');
 
-      // Mock fs read to return new content for the dependency
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === depName) {
-          return newDepContent;
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      // The dependency has new content on disk
+      fileSystem.write(depName, newDepContent);
 
       const invalidated = cache.invalidateIfChanged(
         parentName,
@@ -264,7 +245,7 @@ describe('TransformCacheCollection', () => {
       expect(invalidated).toBe(true); // Parent invalidated due to dep change
       expect(cache.has('entrypoints', parentName)).toBe(false); // Parent evicted
       expect(cache.has('entrypoints', depName)).toBe(false); // Dependency invalidated
-      expect(mockedReadFileSync).toHaveBeenCalledWith(depName, 'utf8');
+      expect(fileSystem.reads).toContain(depName);
     });
 
     it('does not read unchanged leaf dependency content when mtime is unchanged', () => {
@@ -290,25 +271,19 @@ describe('TransformCacheCollection', () => {
 
       cache.add('entrypoints', depName, depEntrypoint as any);
 
-      mockedStatSync.mockImplementation((path) => {
-        if (path === depName) {
-          return { mtimeMs: 123 } as fs.Stats;
-        }
-
-        throw new Error(`Unexpected statSync call: ${String(path)}`);
-      });
+      fileSystem.write(depName, depContent);
 
       cache.invalidateIfChanged(depName, depContent, undefined, 'fs');
       // Publication may read a raw baseline; count only freshness probes.
-      mockedReadFileSync.mockClear();
+      fileSystem.clearLog();
 
       const invalidated = cache.invalidateIfChanged(parentName, parentContent);
 
       expect(invalidated).toBe(false);
       expect(cache.has('entrypoints', parentName)).toBe(true);
       expect(cache.has('entrypoints', depName)).toBe(true);
-      expect(mockedReadFileSync).not.toHaveBeenCalledWith(depName, 'utf8');
-      expect(mockedStatSync).toHaveBeenCalledWith(depName, { bigint: true });
+      expect(fileSystem.reads).not.toContain(depName);
+      expect(fileSystem.stats).toContain(depName);
     });
 
     it('does not invalidate an output-affecting dependency when only its entrypoint was evicted', () => {
@@ -335,30 +310,19 @@ describe('TransformCacheCollection', () => {
 
       cache.add('entrypoints', depName, depEntrypoint as any);
 
-      mockedStatSync.mockImplementation((path) => {
-        if (path === depName) {
-          return { mtimeMs: 123 } as fs.Stats;
-        }
-
-        throw new Error(`Unexpected statSync call: ${String(path)}`);
-      });
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === depName) {
-          return depContent;
-        }
-
-        throw new Error(`Unexpected readFileSync call: ${String(path)}`);
-      });
+      fileSystem.write(depName, depContent);
+      // A stat without a fingerprint: only the bytes prove the dependency.
+      fileSystem.overrideStat(depName, { mtimeMs: 123 });
 
       expect(cache.checkFreshness(depName, depName)).toBe(false);
       cache.delete('entrypoints', depName);
-      mockedReadFileSync.mockClear();
+      fileSystem.clearLog();
 
       const invalidated = cache.invalidateIfChanged(parentName, parentContent);
 
       expect(invalidated).toBe(false);
       expect(cache.has('entrypoints', parentName)).toBe(true);
-      expect(mockedReadFileSync).toHaveBeenCalledWith(depName, 'utf8');
+      expect(fileSystem.reads).toContain(depName);
     });
 
     it('memoizes unchanged shared dependency subtrees within one invalidation pass', () => {
@@ -410,25 +374,15 @@ describe('TransformCacheCollection', () => {
       cache.add('entrypoints', leftName, leftEntrypoint as any);
       cache.add('entrypoints', rightName, rightEntrypoint as any);
 
-      mockedStatSync.mockImplementation((path) => {
-        switch (path) {
-          case leafName:
-            return { mtimeMs: 101 } as fs.Stats;
-          case leftName:
-            return { mtimeMs: 202 } as fs.Stats;
-          case rightName:
-            return { mtimeMs: 303 } as fs.Stats;
-          default:
-            throw new Error(`Unexpected statSync call: ${String(path)}`);
-        }
-      });
+      fileSystem.write(leafName, leafContent);
+      fileSystem.write(leftName, leftContent);
+      fileSystem.write(rightName, rightContent);
 
       cache.invalidateIfChanged(leafName, leafContent, undefined, 'fs');
       cache.invalidateIfChanged(leftName, leftContent, undefined, 'fs');
       cache.invalidateIfChanged(rightName, rightContent, undefined, 'fs');
 
-      mockedReadFileSync.mockClear();
-      mockedStatSync.mockClear();
+      fileSystem.clearLog();
 
       const invalidated = cache.invalidateIfChanged(rootName, rootContent);
 
@@ -437,9 +391,9 @@ describe('TransformCacheCollection', () => {
       expect(cache.has('entrypoints', leftName)).toBe(true);
       expect(cache.has('entrypoints', rightName)).toBe(true);
       expect(cache.has('entrypoints', leafName)).toBe(true);
-      expect(mockedReadFileSync).not.toHaveBeenCalled();
+      expect(fileSystem.reads).toEqual([]);
 
-      const statCalls = mockedStatSync.mock.calls.map(([path]) => path);
+      const statCalls = fileSystem.stats;
       expect(statCalls.filter((path) => path === leafName)).toHaveLength(1);
       expect(statCalls.filter((path) => path === leftName)).toHaveLength(1);
       expect(statCalls.filter((path) => path === rightName)).toHaveLength(1);
@@ -471,19 +425,14 @@ describe('TransformCacheCollection', () => {
       cache.add('entrypoints', depName, depEntrypoint as any);
       cache.invalidateIfChanged(depName, depContent, undefined, 'fs');
 
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === depName) {
-          return newDepContent;
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      fileSystem.write(depName, newDepContent);
 
       const invalidated = cache.invalidateIfChanged(parentName, parentContent);
 
       expect(invalidated).toBe(true);
       expect(cache.has('entrypoints', parentName)).toBe(false);
       expect(cache.has('entrypoints', depName)).toBe(false);
-      expect(mockedReadFileSync).toHaveBeenCalledWith(depName, 'utf8');
+      expect(fileSystem.reads).toContain(depName);
     });
 
     it('strips ?query/#hash from dependency filenames before reading', () => {
@@ -510,22 +459,13 @@ describe('TransformCacheCollection', () => {
       cache.add('entrypoints', depName, depEntrypoint as any);
       cache.invalidateIfChanged(depName, depContent, undefined, 'fs');
 
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === depName) {
-          return depContent;
-        }
-
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      fileSystem.write(depName, depContent);
 
       expect(() =>
         cache.invalidateIfChanged(parentName, parentContent)
       ).not.toThrow();
-      expect(mockedReadFileSync).toHaveBeenCalledWith(depName, 'utf8');
-      expect(mockedReadFileSync).not.toHaveBeenCalledWith(
-        `${depName}?raw`,
-        'utf8'
-      );
+      expect(fileSystem.reads).toContain(depName);
+      expect(fileSystem.reads).not.toContain(`${depName}?raw`);
     });
 
     it('should invalidate recursive dependency if its content changed', () => {
@@ -571,17 +511,10 @@ describe('TransformCacheCollection', () => {
       cache.add('entrypoints', intermediateName, intermediateEntrypoint as any);
       cache.invalidateIfChanged(leafName, leafContent, undefined, 'fs');
 
-      // Mock fs read to return new content for the leaf dependency
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === leafName) {
-          return newLeafContent;
-        }
-        if (path === intermediateName) {
-          // intermediate content hasn't actually changed on disk
-          return intermediateContent;
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      // The leaf dependency has new content on disk
+      fileSystem.write(leafName, newLeafContent);
+      // intermediate content hasn't actually changed on disk
+      fileSystem.write(intermediateName, intermediateContent);
 
       const invalidated = cache.invalidateIfChanged(
         rootName,
@@ -592,8 +525,8 @@ describe('TransformCacheCollection', () => {
       expect(cache.has('entrypoints', rootName)).toBe(false); // Root evicted
       expect(cache.has('entrypoints', intermediateName)).toBe(false); // Intermediate evicted
       expect(cache.has('entrypoints', leafName)).toBe(false); // Leaf dependency invalidated
-      expect(mockedReadFileSync).toHaveBeenCalledWith(intermediateName, 'utf8');
-      expect(mockedReadFileSync).toHaveBeenCalledWith(leafName, 'utf8');
+      expect(fileSystem.reads).toContain(intermediateName);
+      expect(fileSystem.reads).toContain(leafName);
     });
 
     it('should not crash when a dependency file has been deleted', () => {
@@ -620,17 +553,7 @@ describe('TransformCacheCollection', () => {
       cache.add('entrypoints', depName, depEntrypoint as any);
       cache.invalidateIfChanged(depName, depContent, undefined, 'fs');
 
-      const enoent = createErrnoError(
-        'ENOENT',
-        "ENOENT: no such file or directory, open 'deleted-dep.js'"
-      );
-
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === depName) {
-          throw enoent;
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      // deleted-dep.js is not on disk
 
       expect(() =>
         cache.invalidateIfChanged(parentName, parentContent)
@@ -668,12 +591,7 @@ describe('TransformCacheCollection', () => {
         "EACCES: permission denied, open 'protected-dep.js'"
       );
 
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === depName) {
-          throw eacces;
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      fileSystem.fail(depName, eacces, 'readFile');
 
       expect(() =>
         cache.invalidateIfChanged(parentName, parentContent)
@@ -707,9 +625,7 @@ describe('TransformCacheCollection', () => {
       cache.add('exports', depName, ['x']);
       cache.invalidateIfChanged(depName, depContent, undefined, 'fs');
 
-      mockedReadFileSync.mockImplementation(() => {
-        throw createErrnoError('ENOENT');
-      });
+      // deleted-dep.js is not on disk
 
       cache.invalidateIfChanged(parentName, parentContent);
 
@@ -754,15 +670,8 @@ describe('TransformCacheCollection', () => {
       cache.invalidateIfChanged(deletedDep, deletedContent, undefined, 'fs');
       cache.invalidateIfChanged(aliveDep, aliveContent, undefined, 'fs');
 
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === deletedDep) {
-          throw createErrnoError('ENOENT');
-        }
-        if (path === aliveDep) {
-          return newAliveContent;
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      // deleted.js is not on disk
+      fileSystem.write(aliveDep, newAliveContent);
 
       cache.invalidateIfChanged(parentName, parentContent);
 
@@ -805,9 +714,7 @@ describe('TransformCacheCollection', () => {
       cache.add('entrypoints', dep1, dep1Entrypoint as any);
       cache.add('entrypoints', dep2, dep2Entrypoint as any);
 
-      mockedReadFileSync.mockImplementation(() => {
-        throw createErrnoError('ENOENT');
-      });
+      // Neither dependency is on disk
 
       expect(() =>
         cache.invalidateIfChanged(parentName, parentContent)
@@ -854,15 +761,8 @@ describe('TransformCacheCollection', () => {
       cache.add('entrypoints', intermediateName, intermediateEntrypoint as any);
       cache.invalidateIfChanged(leafName, leafContent, undefined, 'fs');
 
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === intermediateName) {
-          return intermediateContent;
-        }
-        if (path === leafName) {
-          throw createErrnoError('ENOENT');
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      fileSystem.write(intermediateName, intermediateContent);
+      // leaf.js is not on disk
 
       expect(() =>
         cache.invalidateIfChanged(rootName, rootContent)
@@ -896,18 +796,13 @@ describe('TransformCacheCollection', () => {
 
       cache.add('entrypoints', resolvedWithQuery, depEntrypoint as any);
 
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === depName) {
-          throw createErrnoError('ENOENT');
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      // dep.js is not on disk
 
       expect(() =>
         cache.invalidateIfChanged(parentName, parentContent)
       ).not.toThrow();
       expect(cache.has('entrypoints', resolvedWithQuery)).toBe(false);
-      expect(mockedReadFileSync).toHaveBeenCalledWith(depName, 'utf8');
+      expect(fileSystem.reads).toContain(depName);
     });
 
     it('should handle cyclic dependencies without infinite recursion', () => {
@@ -932,25 +827,16 @@ describe('TransformCacheCollection', () => {
 
       cache.add('entrypoints', fileB, entryB as any);
 
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === fileB) {
-          return contentB;
-        }
-        if (path === fileA) {
-          return contentA;
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      fileSystem.write(fileB, contentB);
+      fileSystem.write(fileA, contentA);
 
-      mockedReadFileSync.mockClear();
+      fileSystem.clearLog();
       const invalidated = cache.invalidateIfChanged(fileA, contentA);
 
       expect(invalidated).toBe(false);
       expect(cache.has('entrypoints', fileA)).toBe(true);
       expect(cache.has('entrypoints', fileB)).toBe(true);
-      expect(mockedReadFileSync).toHaveBeenCalledWith(fileB, 'utf8');
-      expect(mockedReadFileSync).not.toHaveBeenCalledWith(fileA, 'utf8');
-      expect(mockedReadFileSync).toHaveBeenCalledTimes(1);
+      expect(fileSystem.reads).toEqual([fileB]);
     });
 
     it('should invalidate parent when dependency content changed', () => {
@@ -978,12 +864,7 @@ describe('TransformCacheCollection', () => {
       cache.add('entrypoints', depName, depEntrypoint as any);
       cache.invalidateIfChanged(depName, depContent, undefined, 'fs');
 
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === depName) {
-          return newDepContent;
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      fileSystem.write(depName, newDepContent);
 
       const invalidated = cache.invalidateIfChanged(parentName, parentContent);
 
@@ -1031,15 +912,8 @@ describe('TransformCacheCollection', () => {
       cache.add('entrypoints', intermediateName, intermediateEntrypoint as any);
       cache.invalidateIfChanged(leafName, leafContent, undefined, 'fs');
 
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === leafName) {
-          return newLeafContent;
-        }
-        if (path === intermediateName) {
-          return intermediateContent;
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      fileSystem.write(leafName, newLeafContent);
+      fileSystem.write(intermediateName, intermediateContent);
 
       const invalidated = cache.invalidateIfChanged(rootName, rootContent);
 
@@ -1072,33 +946,24 @@ describe('TransformCacheCollection', () => {
 
       cache.add('entrypoints', fileB, entryB as any);
 
-      mockedReadFileSync.mockImplementation((path) => {
-        if (path === fileA) {
-          return contentA;
-        }
-        if (path === fileB) {
-          return contentB;
-        }
-        throw new Error(`Unexpected readFileSync call: ${path}`);
-      });
+      fileSystem.write(fileA, contentA);
+      fileSystem.write(fileB, contentB);
 
-      mockedReadFileSync.mockClear();
+      fileSystem.clearLog();
       const invalidated = cache.invalidateIfChanged(fileB, newContentB);
 
       expect(invalidated).toBe(true);
       expect(cache.has('entrypoints', fileB)).toBe(false);
       expect(cache.has('entrypoints', fileA)).toBe(true);
-      expect(mockedReadFileSync).toHaveBeenCalledWith(fileA, 'utf8');
+      expect(fileSystem.reads).toContain(fileA);
       // Accepting a new loaded revision captures its raw disk baseline once.
-      expect(
-        mockedReadFileSync.mock.calls.filter(([file]) => file === fileB)
-      ).toHaveLength(1);
+      expect(fileSystem.reads.filter((file) => file === fileB)).toHaveLength(1);
     });
   });
 
   describe('consumeInvalidation', () => {
     it('consumes invalidation once per query/hash variant', () => {
-      const cache = new TransformCacheCollection();
+      const cache = new TransformCacheCollection({ fileSystem });
       const filename = '/tmp/data.txt';
 
       cache.invalidateForFile(filename);
@@ -1113,7 +978,7 @@ describe('TransformCacheCollection', () => {
     });
 
     it('re-invalidates all variants after the same file changes again', () => {
-      const cache = new TransformCacheCollection();
+      const cache = new TransformCacheCollection({ fileSystem });
       const filename = '/tmp/data.txt';
 
       cache.invalidateForFile(filename);

@@ -1,7 +1,6 @@
-import fs from 'node:fs';
-
 import { TransformCacheCollection } from '../cache';
 import * as contentHash from '../utils/contentHash';
+import { MemoryFileSystem } from './__utils__/memoryFileSystem';
 
 type MockEntrypoint = {
   dependencies: Map<string, { resolved: string }>;
@@ -17,33 +16,22 @@ describe('TransformCacheCollection: source hash reuse', () => {
   const initialLeafCode = 'export const token = "red";';
 
   let cache: TransformCacheCollection<MockEntrypoint>;
-  let leafCode: string;
-  let leafMtime: number;
+  let fileSystem: MemoryFileSystem;
   let hashContent: jest.SpyInstance;
-  let readFileSync: jest.SpyInstance;
-  let statSync: jest.SpyInstance;
 
   beforeEach(() => {
-    leafCode = initialLeafCode;
-    leafMtime = 100;
     hashContent = jest.spyOn(contentHash, 'hashContent');
-    readFileSync = jest.spyOn(fs, 'readFileSync').mockImplementation((name) => {
-      if (name === rootName) return rootCode;
-      if (name === leafName) return leafCode;
-      throw new Error(`Unexpected readFileSync call: ${String(name)}`);
-    });
-    statSync = jest.spyOn(fs, 'statSync').mockImplementation((name) => {
-      if (name === rootName) return { mtimeMs: 100 } as fs.Stats;
-      if (name === leafName) return { mtimeMs: leafMtime } as fs.Stats;
-      throw new Error(`Unexpected statSync call: ${String(name)}`);
+    fileSystem = new MemoryFileSystem({
+      [leafName]: initialLeafCode,
+      [rootName]: rootCode,
     });
 
-    cache = new TransformCacheCollection<MockEntrypoint>();
+    cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
     cache.add('entrypoints', leafName, {
       dependencies: new Map(),
       generation: 1,
       name: leafName,
-      originalCode: leafCode,
+      originalCode: initialLeafCode,
     });
     cache.add('entrypoints', rootName, {
       dependencies: new Map([['./leaf.js', { resolved: leafName }]]),
@@ -58,8 +46,6 @@ describe('TransformCacheCollection: source hash reuse', () => {
 
   afterEach(() => {
     hashContent.mockRestore();
-    readFileSync.mockRestore();
-    statSync.mockRestore();
   });
 
   it.each(['fs', 'loaded'] as const)(
@@ -77,8 +63,8 @@ describe('TransformCacheCollection: source hash reuse', () => {
   );
 
   it('hashes changed dependency bytes separately and invalidates its consumer', () => {
-    leafCode = 'export const token = "blue";';
-    leafMtime += 1;
+    const leafCode = 'export const token = "blue";';
+    fileSystem.write(leafName, leafCode);
 
     expect(
       cache.invalidateIfChangedWithDetails(rootName, rootCode, 'fs')

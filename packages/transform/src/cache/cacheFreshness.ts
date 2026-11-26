@@ -1,9 +1,9 @@
-import fs from 'node:fs';
 import { logger } from '@wyw-in-js/shared';
 
 import type { TransformCacheEpoch } from './cacheLifecycle';
 import { hashDiskContent } from './diskContent';
 import { FileInvalidations } from './fileInvalidations';
+import type { CacheFileSystem } from './fileSystem';
 import { isFileStatUnchanged, readFileStat, type FileStat } from './fileStat';
 import { LoadedSources } from './loadedSource';
 import {
@@ -61,6 +61,9 @@ export abstract class CacheFreshness<
   >();
 
   private readonly invalidations = new FileInvalidations();
+
+  /** @internal */
+  public abstract readonly fileSystem: CacheFileSystem;
 
   /** @internal */
   protected abstract assertEpoch(epoch: TransformCacheEpoch): void;
@@ -220,13 +223,13 @@ export abstract class CacheFreshness<
         return;
       }
 
-      const diskHash = hashDiskContent(key) ?? hashContent('');
+      const diskHash = hashDiskContent(this.fileSystem, key) ?? hashContent('');
       this.setContentHash(key, source, diskHash, true);
       return;
     }
 
     if (cacheName === 'barrelManifests' || cacheName === 'exports') {
-      const diskHash = hashDiskContent(key) ?? hashContent('');
+      const diskHash = hashDiskContent(this.fileSystem, key) ?? hashContent('');
       this.setContentHash(key, 'fs', diskHash, true);
     }
   }
@@ -498,7 +501,7 @@ export abstract class CacheFreshness<
         previousHash === undefined &&
         !this.changedFileVersions.has(stripQueryAndHash(filename)) &&
         !this.invalidations.isExplicit(filename) &&
-        hashDiskContent(filename) === otherHash;
+        hashDiskContent(this.fileSystem, filename) === otherHash;
       this.setContentHash(filename, source, newHash, false, content);
       if (isLoaderOutput) {
         cacheLogger('loader output of %s, evict its own entries', filename);
@@ -667,7 +670,7 @@ export abstract class CacheFreshness<
     if (cachedStat !== undefined) {
       let currentStat: FileStat;
       try {
-        currentStat = readFileStat(strippedFilename);
+        currentStat = readFileStat(this.fileSystem, strippedFilename);
       } catch (error) {
         if (!isMissingFileError(error)) throw error;
         return this.recordMissingDependency(
@@ -685,11 +688,7 @@ export abstract class CacheFreshness<
             : this.getDependenciesToCheck(dependencyFilename, cachedEntrypoint);
         if (
           forceContentCheck &&
-          this.didFileContentHashChange(
-            dependencyFilename,
-            strippedFilename,
-            changedFiles
-          )
+          this.didFileContentHashChange(dependencyFilename, changedFiles)
         ) {
           dependencyChangeMemo.set(memoKey, true);
           return true;
@@ -709,11 +708,7 @@ export abstract class CacheFreshness<
         if (
           !cachedEntrypoint &&
           !forceContentCheck &&
-          this.didFileContentHashChange(
-            dependencyFilename,
-            strippedFilename,
-            changedFiles
-          )
+          this.didFileContentHashChange(dependencyFilename, changedFiles)
         ) {
           dependencyChangeMemo.set(memoKey, true);
           return true;
@@ -771,7 +766,7 @@ export abstract class CacheFreshness<
 
     let dependencyContent: string;
     try {
-      dependencyContent = fs.readFileSync(strippedFilename, 'utf8');
+      dependencyContent = this.fileSystem.readFile(strippedFilename);
     } catch (error) {
       if (!isMissingFileError(error)) throw error;
       return this.recordMissingDependency(
@@ -822,18 +817,17 @@ export abstract class CacheFreshness<
 
   private didFileContentHashChange(
     filename: string,
-    strippedFilename: string,
     changedFiles: Set<string>
   ): boolean {
     const previousHash = this.contentHashes.get(filename)?.fs;
     if (previousHash === undefined) return false;
+    const strippedFilename = stripQueryAndHash(filename);
 
     const recordedFingerprint = this.fileStats.get(filename)?.fingerprint;
     if (recordedFingerprint) {
       try {
-        if (
-          readFileStat(strippedFilename).fingerprint === recordedFingerprint
-        ) {
+        const { fingerprint } = readFileStat(this.fileSystem, strippedFilename);
+        if (fingerprint === recordedFingerprint) {
           return false;
         }
       } catch (error) {
@@ -843,7 +837,7 @@ export abstract class CacheFreshness<
 
     let content: string;
     try {
-      content = fs.readFileSync(strippedFilename, 'utf8');
+      content = this.fileSystem.readFile(strippedFilename);
     } catch (error) {
       if (!isMissingFileError(error)) throw error;
       this.invalidateChangedFile(filename);
@@ -898,12 +892,12 @@ export abstract class CacheFreshness<
 
   public checkFreshness(filename: string, strippedFilename: string): boolean {
     try {
-      const currentStat = readFileStat(strippedFilename);
+      const currentStat = readFileStat(this.fileSystem, strippedFilename);
       if (isFileStatUnchanged(currentStat, this.fileStats.get(filename))) {
         return false;
       }
 
-      const content = fs.readFileSync(strippedFilename, 'utf8');
+      const content = this.fileSystem.readFile(strippedFilename);
       this.fileStats.set(filename, currentStat);
       return this.invalidateIfChanged(filename, content, undefined, 'fs');
     } catch (error) {
@@ -957,7 +951,7 @@ export abstract class CacheFreshness<
     // Virtual/missing sources have no raw baseline. A later unmatched fs
     // revision stays conservative; never infer equivalence from mtime.
     const diskHash = captureDiskBaseline
-      ? hashDiskContent(filename)
+      ? hashDiskContent(this.fileSystem, filename)
       : undefined;
     if (diskHash !== undefined) {
       this.contentHashes.get(filename)!.fs = diskHash;
@@ -976,7 +970,10 @@ export abstract class CacheFreshness<
 
     if (source === 'fs') {
       try {
-        this.fileStats.set(filename, readFileStat(stripQueryAndHash(filename)));
+        this.fileStats.set(
+          filename,
+          readFileStat(this.fileSystem, stripQueryAndHash(filename))
+        );
       } catch {
         // ignore
       }

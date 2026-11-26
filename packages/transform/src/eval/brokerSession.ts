@@ -476,7 +476,9 @@ export const toSerializedError = (error: unknown) => {
 export const createDetachedServices = (
   services: EpochServices
 ): EpochServices => {
-  const cache = new TransformCacheCollection();
+  const cache = new TransformCacheCollection({
+    fileSystem: services.cache.fileSystem,
+  });
   return {
     ...services,
     asyncResolve: undefined,

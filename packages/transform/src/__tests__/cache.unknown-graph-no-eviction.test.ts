@@ -1,7 +1,6 @@
-import fs from 'node:fs';
-
 import { TransformCacheCollection } from '../cache';
 import type { IEntrypointDependency } from '../transform/Entrypoint.types';
+import { MemoryFileSystem } from './__utils__/memoryFileSystem';
 
 type MockEntrypoint = {
   dependencies: Map<string, Pick<IEntrypointDependency, 'resolved'>>;
@@ -16,9 +15,6 @@ type MockEntrypoint = {
   processingStarted?: boolean;
   transformed?: boolean;
 };
-
-const mockedReadFileSync = jest.spyOn(fs, 'readFileSync');
-const mockedStatSync = jest.spyOn(fs, 'statSync');
 
 // A shared cache serves many concurrent transforms. While one of them is still
 // processing a module, another transform's dependency check can walk into that
@@ -38,8 +34,7 @@ describe('TransformCacheCollection: unknown graphs do not evict', () => {
   const leafContent = 'export const token = "red";';
 
   let cache: TransformCacheCollection<MockEntrypoint>;
-  let leafContentOnDisk: string;
-  let leafMtime: number;
+  let fileSystem: MemoryFileSystem;
 
   const publish = (
     name: string,
@@ -67,28 +62,13 @@ describe('TransformCacheCollection: unknown graphs do not evict', () => {
   const checkParent = () =>
     cache.invalidateIfChangedWithDetails(parentName, parentContent, 'loaded');
 
-  afterAll(() => {
-    mockedReadFileSync.mockRestore();
-    mockedStatSync.mockRestore();
-  });
-
   beforeEach(() => {
-    leafContentOnDisk = leafContent;
-    leafMtime = 200;
-    mockedStatSync.mockReset();
-    mockedStatSync.mockImplementation((path) => {
-      if (path === midName) return { mtimeMs: 123 } as fs.Stats;
-      if (path === leafName) return { mtimeMs: leafMtime } as fs.Stats;
-      throw new Error(`Unexpected statSync call: ${String(path)}`);
-    });
-    mockedReadFileSync.mockReset();
-    mockedReadFileSync.mockImplementation((path) => {
-      if (path === midName) return midContent;
-      if (path === leafName) return leafContentOnDisk;
-      throw new Error(`Unexpected readFileSync call: ${String(path)}`);
+    fileSystem = new MemoryFileSystem({
+      [leafName]: leafContent,
+      [midName]: midContent,
     });
 
-    cache = new TransformCacheCollection<MockEntrypoint>();
+    cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
 
     // Static reads seeded fs hashes and mtimes for both modules.
     cache.invalidateIfChanged(midName, midContent, undefined, 'fs');
@@ -158,8 +138,7 @@ describe('TransformCacheCollection: unknown graphs do not evict', () => {
       {},
       2
     );
-    leafContentOnDisk = 'export const token = "blue";';
-    leafMtime += 1;
+    fileSystem.write(leafName, 'export const token = "blue";');
 
     expect(checkParent()).toEqual({
       changed: true,
@@ -172,8 +151,7 @@ describe('TransformCacheCollection: unknown graphs do not evict', () => {
   });
 
   it('still evicts an in-flight module whose own dependency changed on disk', () => {
-    leafContentOnDisk = 'export const token = "blue";';
-    leafMtime += 1;
+    fileSystem.write(leafName, 'export const token = "blue";');
 
     expect(checkParent().changed).toBe(true);
 

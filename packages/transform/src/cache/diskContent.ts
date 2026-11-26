@@ -1,12 +1,15 @@
-import fs from 'node:fs';
-
 import { hashContent } from '../utils/contentHash';
 import { stripQueryAndHash } from '../utils/parseRequest';
 
+import type { CacheFileSystem } from './fileSystem';
+
 /** The content hash of a file's bytes on disk, if they can be read. */
-export const hashDiskContent = (filename: string): string | undefined => {
+export const hashDiskContent = (
+  fileSystem: CacheFileSystem,
+  filename: string
+): string | undefined => {
   try {
-    return hashContent(fs.readFileSync(stripQueryAndHash(filename), 'utf8'));
+    return hashContent(fileSystem.readFile(stripQueryAndHash(filename)));
   } catch {
     return undefined;
   }

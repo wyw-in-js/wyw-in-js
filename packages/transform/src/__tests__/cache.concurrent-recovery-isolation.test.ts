@@ -1,10 +1,9 @@
-import fs from 'node:fs';
-
 import { CacheKeySaltBusyError, TransformCacheCollection } from '../cache';
 import { registerEvalBrokerRecoveryParticipant } from '../eval/brokerRegistry';
 import { Entrypoint } from '../transform/Entrypoint';
 import { loadWywOptions } from '../transform/helpers/loadWywOptions';
 import { withDefaultServices } from '../transform/helpers/withDefaultServices';
+import { MemoryFileSystem } from './__utils__/memoryFileSystem';
 
 type MockEntrypoint = {
   dependencies: Map<string, { resolved: string | null }>;
@@ -777,17 +776,10 @@ describe('TransformCacheCollection: loader content at unchanged mtime', () => {
   const parent = 'parent.js';
   const parentCode = 'import { c } from "./leaf.js";';
 
-  const mockedStatSync = jest.spyOn(fs, 'statSync');
-  const mockedReadFileSync = jest.spyOn(fs, 'readFileSync');
-
-  afterAll(() => {
-    mockedStatSync.mockRestore();
-    mockedReadFileSync.mockRestore();
-  });
-
   it('treats new loaded content at an unchanged mtime as a change', () => {
-    const cache = new TransformCacheCollection<MockEntrypoint>();
-    mockedStatSync.mockReturnValue({ mtimeMs: 500 } as fs.Stats);
+    // Only the stat of the file matters: its bytes match neither revision.
+    const fileSystem = new MemoryFileSystem({ [leaf]: '' });
+    const cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
 
     cache.invalidateIfChanged(leaf, 'export const c = "red";', undefined, 'fs');
     cache.add('entrypoints', leaf, entrypoint(leaf));
@@ -799,9 +791,10 @@ describe('TransformCacheCollection: loader content at unchanged mtime', () => {
   });
 
   it('starts the replacement epoch without stale graph state', () => {
-    const cache = new TransformCacheCollection<MockEntrypoint>();
-    mockedStatSync.mockReturnValue({ mtimeMs: 500 } as fs.Stats);
-    mockedReadFileSync.mockReturnValue('export const c = "red";');
+    const fileSystem = new MemoryFileSystem({
+      [leaf]: 'export const c = "red";',
+    });
+    const cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
 
     cache.checkFreshness(leaf, leaf);
     cache.add('entrypoints', leaf, entrypoint(leaf));
@@ -832,12 +825,12 @@ describe('TransformCacheCollection: loader content at unchanged mtime', () => {
   });
 
   it('detects a changed dependency behind an unchanged mtime', () => {
-    const cache = new TransformCacheCollection<MockEntrypoint>();
-    let leafOnDisk = 'export const c = "red";';
-    mockedStatSync.mockImplementation(
-      () => ({ mtimeMs: 500 }) as unknown as fs.Stats
+    // Without a stat fingerprint, a forced check has to read the bytes.
+    const fileSystem = new MemoryFileSystem(
+      { [leaf]: 'export const c = "red";' },
+      { mtimeOnlyStats: true }
     );
-    mockedReadFileSync.mockImplementation((() => leafOnDisk) as never);
+    const cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
 
     cache.checkFreshness(leaf, leaf);
     cache.add('entrypoints', leaf, entrypoint(leaf));
@@ -851,11 +844,12 @@ describe('TransformCacheCollection: loader content at unchanged mtime', () => {
       })
     );
 
-    leafOnDisk = 'export const c = "blue";';
+    fileSystem.write(leaf, 'export const c = "blue";', { mtimeNs: 'preserve' });
+    fileSystem.clearLog();
 
     expect(
       cache.invalidateIfChangedWithDetails(parent, parentCode, 'loaded').changed
     ).toBe(true);
-    expect(mockedReadFileSync).toHaveBeenCalledWith(leaf, 'utf8');
+    expect(fileSystem.reads).toContain(leaf);
   });
 });

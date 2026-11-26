@@ -9,6 +9,7 @@ import { logger } from '@wyw-in-js/shared';
 import type { StrictOptions } from '@wyw-in-js/shared';
 
 import { TransformCacheCollection } from '../cache';
+import { MemoryFileSystem } from './__utils__/memoryFileSystem';
 import { Module } from '../module';
 import { Entrypoint } from '../transform/Entrypoint';
 import type { LoadAndParseFn } from '../transform/Entrypoint.types';
@@ -379,12 +380,12 @@ describe('stale dependency detection in watch mode', () => {
   });
 
   it('checkFreshness rethrows non-missing filesystem errors', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wyw-getep-eacces-'));
-    const depFile = path.join(root, 'dep.ts');
+    const depFile = '/project/dep.ts';
+    const fileSystem = new MemoryFileSystem({
+      [depFile]: dedent`export const val = 'same';`,
+    });
 
-    fs.writeFileSync(depFile, dedent`export const val = 'same';`);
-
-    const cache = new TransformCacheCollection();
+    const cache = new TransformCacheCollection({ fileSystem });
     cache.add('entrypoints', depFile, {
       name: depFile,
       initialCode: 'export const val = "same";',
@@ -404,19 +405,10 @@ describe('stale dependency detection in watch mode', () => {
       'EACCES',
       `EACCES: permission denied, stat '${depFile}'`
     );
-    const statSpy = jest.spyOn(fs, 'statSync').mockImplementation((pathArg) => {
-      if (pathArg === depFile) {
-        throw eacces;
-      }
+    fileSystem.fail(depFile, eacces, 'stat');
 
-      throw new Error(`Unexpected statSync call: ${String(pathArg)}`);
-    });
-
-    try {
-      expect(() => cache.checkFreshness(depFile, depFile)).toThrow(eacces);
-      expect(cache.has('entrypoints', depFile)).toBe(true);
-    } finally {
-      statSpy.mockRestore();
-    }
+    expect(() => cache.checkFreshness(depFile, depFile)).toThrow(eacces);
+    expect(cache.has('entrypoints', depFile)).toBe(true);
+    expect(fileSystem.stats).toEqual([depFile]);
   });
 });

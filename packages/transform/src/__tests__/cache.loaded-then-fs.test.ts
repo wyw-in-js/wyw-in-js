@@ -1,7 +1,6 @@
-import fs from 'node:fs';
-
 import { TransformCacheCollection } from '../cache';
 import type { IEntrypointDependency } from '../transform/Entrypoint.types';
+import { MemoryFileSystem } from './__utils__/memoryFileSystem';
 
 type MockEntrypoint = {
   dependencies: Map<string, Pick<IEntrypointDependency, 'resolved'>>;
@@ -15,9 +14,6 @@ type MockEntrypoint = {
   name: string;
 };
 
-const mockedReadFileSync = jest.spyOn(fs, 'readFileSync');
-const mockedStatSync = jest.spyOn(fs, 'statSync');
-
 // Loaded bytes and raw disk bytes are different representations. The cache
 // records a raw baseline at publication, so later probes compare raw bytes
 // even when a loader transforms them or an edit preserves the timestamp.
@@ -28,9 +24,10 @@ describe('TransformCacheCollection: loaded code differs from disk', () => {
   const parentName = 'parent.js';
   const parentContent = 'import { Icon } from "./icon.js"; styled(Icon)``;';
 
+  const changedIcon = 'export const Icon = () => "changed";';
+
   let cache: TransformCacheCollection<MockEntrypoint>;
-  let iconContentOnDisk: string;
-  let iconMtime: number;
+  let fileSystem: MemoryFileSystem;
 
   const publishIcon = (generation: number) => {
     cache.add('entrypoints', iconName, {
@@ -58,26 +55,10 @@ describe('TransformCacheCollection: loaded code differs from disk', () => {
   const checkParent = () =>
     cache.invalidateIfChangedWithDetails(parentName, parentContent, 'loaded');
 
-  afterAll(() => {
-    mockedReadFileSync.mockRestore();
-    mockedStatSync.mockRestore();
-  });
-
   beforeEach(() => {
-    iconContentOnDisk = iconOnDisk;
-    iconMtime = 200;
-    mockedStatSync.mockReset();
-    mockedStatSync.mockImplementation((path) => {
-      if (path === iconName) return { mtimeMs: iconMtime } as fs.Stats;
-      throw new Error(`Unexpected statSync call: ${String(path)}`);
-    });
-    mockedReadFileSync.mockReset();
-    mockedReadFileSync.mockImplementation((path) => {
-      if (path === iconName) return iconContentOnDisk;
-      throw new Error(`Unexpected readFileSync call: ${String(path)}`);
-    });
+    fileSystem = new MemoryFileSystem({ [iconName]: iconOnDisk });
 
-    cache = new TransformCacheCollection<MockEntrypoint>();
+    cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
     publishIcon(1);
   });
 
@@ -96,30 +77,28 @@ describe('TransformCacheCollection: loaded code differs from disk', () => {
     cache.checkFreshness(iconName, iconName);
     publishParent(1);
 
-    iconContentOnDisk = 'export const Icon = () => "changed";';
-    iconMtime += 1;
+    fileSystem.write(iconName, changedIcon);
 
     expect(checkParent().changed).toBe(true);
     expect(cache.get('entrypoints', iconName)).toBeUndefined();
   });
 
   it('treats differing disk bytes as a change when the file was modified after it was loaded', () => {
-    iconMtime += 1;
-    iconContentOnDisk = 'export const Icon = () => "changed";';
+    fileSystem.write(iconName, changedIcon);
 
     expect(cache.checkFreshness(iconName, iconName)).toBe(true);
     expect(cache.get('entrypoints', iconName)).toBeUndefined();
   });
 
   it('detects changed disk bytes before first fs probe at unchanged mtime', () => {
-    iconContentOnDisk = 'export const Icon = () => "changed";';
+    fileSystem.write(iconName, changedIcon, { mtimeNs: 'preserve' });
 
     expect(cache.checkFreshness(iconName, iconName)).toBe(true);
     expect(cache.get('entrypoints', iconName)).toBeUndefined();
   });
 
   it('does not refresh the raw baseline when loaded code is republished', () => {
-    iconContentOnDisk = 'export const Icon = () => "changed";';
+    fileSystem.write(iconName, changedIcon, { mtimeNs: 'preserve' });
     publishIcon(2);
 
     expect(cache.checkFreshness(iconName, iconName)).toBe(true);
@@ -127,19 +106,21 @@ describe('TransformCacheCollection: loaded code differs from disk', () => {
   });
 
   it('invalidates a virtual source when its first disk revision differs', () => {
-    mockedReadFileSync.mockImplementation(() => {
-      throw new Error('Virtual source has no disk baseline');
-    });
-    cache = new TransformCacheCollection<MockEntrypoint>();
+    fileSystem.fail(
+      iconName,
+      new Error('Virtual source has no disk baseline'),
+      'readFile'
+    );
+    cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
     publishIcon(1);
-    mockedReadFileSync.mockImplementation(() => iconContentOnDisk);
+    fileSystem.clearFailure(iconName);
 
     expect(cache.checkFreshness(iconName, iconName)).toBe(true);
     expect(cache.get('entrypoints', iconName)).toBeUndefined();
   });
 
   it('still treats loaded code that differs from a disk-built entrypoint as a change', () => {
-    cache = new TransformCacheCollection<MockEntrypoint>();
+    cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
     cache.invalidateIfChanged(iconName, iconOnDisk, undefined, 'fs');
     cache.add('entrypoints', iconName, {
       name: iconName,
