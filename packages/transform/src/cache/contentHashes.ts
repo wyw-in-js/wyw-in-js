@@ -57,10 +57,6 @@ export class ContentHashes {
     return this.pendingContentHashSynchronizations.get(id);
   }
 
-  public has(id: RequestId): boolean {
-    return this.contentHashes.has(id);
-  }
-
   /**
    * Records `hash` for the channel `source`. Returns whether it is a new
    * loaded revision, whose raw disk baseline the caller has to capture: a

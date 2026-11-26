@@ -1,5 +1,4 @@
 import { TransformCacheCollection } from '../cache';
-import { toRequestId } from '../cache/cacheKey';
 import type { BarrelManifest } from '../transform/barrelManifest.types';
 import type { IEntrypointDependency } from '../transform/Entrypoint.types';
 import { MemoryFileSystem } from './__utils__/memoryFileSystem';
@@ -995,19 +994,20 @@ describe('TransformCacheCollection', () => {
   it('removes entry and content hash when value is undefined', () => {
     const filename = 'empty-style.js';
     const content = '';
+    const nextContent = 'export const value = 1;';
     const { cache } = setupCacheWithEntrypoint(filename, content);
-
-    // @ts-expect-error accessing private field for assertions
-    const { contentHashes } = cache;
+    const { cache: kept } = setupCacheWithEntrypoint(filename, content);
 
     expect(cache.has('entrypoints', filename)).toBe(true);
-    expect(contentHashes.has(toRequestId(filename))).toBe(true);
 
     expect(() => {
       cache.add('entrypoints', filename, undefined as any);
     }).not.toThrow();
 
     expect(cache.has('entrypoints', filename)).toBe(false);
-    expect(contentHashes.has(toRequestId(filename))).toBe(false);
+    // A cache that keeps the hash of the empty revision sees the next
+    // revision as a change; the removed one has nothing to compare it with.
+    expect(kept.invalidateIfChanged(filename, nextContent)).toBe(true);
+    expect(cache.invalidateIfChanged(filename, nextContent)).toBe(false);
   });
 });
