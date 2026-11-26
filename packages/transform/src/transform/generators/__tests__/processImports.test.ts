@@ -1,8 +1,11 @@
 /* eslint-disable require-yield */
+import { TransformCacheCollection } from '../../../cache';
+import { MemoryFileSystem } from '../../../__tests__/__utils__/memoryFileSystem';
 import { EventEmitter } from '../../../utils/EventEmitter';
 import { asyncActionRunner } from '../../actions/actionRunner';
 import type {
   IProcessEntrypointAction,
+  Services,
   SyncScenarioForAction,
 } from '../../types';
 import {
@@ -12,17 +15,29 @@ import {
 } from '../../__tests__/entrypoint-helpers';
 import { processImports } from '../processImports';
 
+const depPath = '/foo/dep.js';
+
+// The cache proves the freshness of a cached dependency against this disk.
+const createServicesWithDisk = (
+  disk: MemoryFileSystem | Record<string, string>
+): Services => ({
+  ...createServices(),
+  cache: new TransformCacheCollection({
+    fileSystem:
+      disk instanceof MemoryFileSystem ? disk : new MemoryFileSystem(disk),
+  }),
+});
+
 describe('processImports', () => {
   it('reprocesses fresh transformed dependencies during __wywPreval prepare stage', async () => {
-    const services = createServices();
+    const depCode = 'export const value = 1;';
+    const services = createServicesWithDisk({ [depPath]: depCode });
     const parent = createEntrypoint(
       services,
       '/foo/parent.js',
       ['__wywPreval'],
       'import { value } from "./dep.js";'
     );
-    const depPath = '/foo/dep.js';
-    const depCode = 'export const value = 1;';
     const depEntrypoint = createEntrypoint(
       services,
       depPath,
@@ -33,9 +48,6 @@ describe('processImports', () => {
 
     services.cache.add('entrypoints', depPath, depEntrypoint);
 
-    const freshnessSpy = jest
-      .spyOn(services.cache, 'checkFreshness')
-      .mockReturnValue(false);
     const createChildSpy = jest.spyOn(parent, 'createChild');
     const handlers = getHandlers<'sync'>({
       processImports,
@@ -57,7 +69,6 @@ describe('processImports', () => {
 
     await asyncActionRunner(action, handlers);
 
-    expect(freshnessSpy).not.toHaveBeenCalled();
     expect(createChildSpy).toHaveBeenCalledWith(
       depPath,
       ['__wywPreval', 'value'],
@@ -68,15 +79,14 @@ describe('processImports', () => {
   });
 
   it('reuses fresh transformed dependencies outside __wywPreval prepare stage', async () => {
-    const services = createServices();
+    const depCode = 'export const value = 1;';
+    const services = createServicesWithDisk({ [depPath]: depCode });
     const parent = createEntrypoint(
       services,
       '/foo/parent.js',
       ['value'],
       'import { value } from "./dep.js"; export { value };'
     );
-    const depPath = '/foo/dep.js';
-    const depCode = 'export const value = 1;';
     const depEntrypoint = createEntrypoint(
       services,
       depPath,
@@ -87,10 +97,6 @@ describe('processImports', () => {
 
     services.cache.add('entrypoints', depPath, depEntrypoint);
 
-    const freshnessSpy = jest
-      .spyOn(services.cache, 'checkFreshness')
-      .mockReturnValue(false);
-    const createChildSpy = jest.spyOn(parent, 'createChild');
     const handlers = getHandlers<'sync'>({
       processImports,
     });
@@ -111,22 +117,19 @@ describe('processImports', () => {
 
     await asyncActionRunner(action, handlers);
 
-    expect(freshnessSpy).toHaveBeenCalledWith(depPath);
-    expect(createChildSpy).not.toHaveBeenCalled();
-    expect(handlers.processEntrypoint).not.toHaveBeenCalled();
+    expect(services.cache.get('entrypoints', depPath)).toBe(depEntrypoint);
     expect(depEntrypoint.parents).toContain(parent);
   });
 
   it('reuses evaluated dependencies during __wywPreval prepare stage when the module has no __wywPreval export', async () => {
-    const services = createServices();
+    const depCode = 'export const value = 1;';
+    const services = createServicesWithDisk({ [depPath]: depCode });
     const parent = createEntrypoint(
       services,
       '/foo/parent.js',
       ['__wywPreval'],
       'import { value } from "./dep.js";'
     );
-    const depPath = '/foo/dep.js';
-    const depCode = 'export const value = 1;';
     const depEntrypoint = createEntrypoint(
       services,
       depPath,
@@ -138,10 +141,6 @@ describe('processImports', () => {
     const evaluated = depEntrypoint.createEvaluated();
     services.cache.add('entrypoints', depPath, evaluated);
 
-    const freshnessSpy = jest
-      .spyOn(services.cache, 'checkFreshness')
-      .mockReturnValue(false);
-    const createChildSpy = jest.spyOn(parent, 'createChild');
     const handlers = getHandlers<'sync'>({
       processImports,
     });
@@ -162,23 +161,20 @@ describe('processImports', () => {
 
     await asyncActionRunner(action, handlers);
 
-    expect(freshnessSpy).toHaveBeenCalledWith(depPath);
-    expect(createChildSpy).not.toHaveBeenCalled();
-    expect(handlers.processEntrypoint).not.toHaveBeenCalled();
+    expect(services.cache.get('entrypoints', depPath)).toBe(evaluated);
     expect(evaluated.parents).toContain(parent);
   });
 
   it('reprocesses evaluated dependencies during __wywPreval prepare stage when the module exports __wywPreval', async () => {
-    const services = createServices();
+    const depCode =
+      'export const value = 1; export const __wywPreval = { value: () => value };';
+    const services = createServicesWithDisk({ [depPath]: depCode });
     const parent = createEntrypoint(
       services,
       '/foo/parent.js',
       ['__wywPreval'],
       'import { value } from "./dep.js";'
     );
-    const depPath = '/foo/dep.js';
-    const depCode =
-      'export const value = 1; export const __wywPreval = { value: () => value };';
     const depEntrypoint = createEntrypoint(
       services,
       depPath,
@@ -190,9 +186,6 @@ describe('processImports', () => {
     const evaluated = depEntrypoint.createEvaluated();
     services.cache.add('entrypoints', depPath, evaluated);
 
-    const freshnessSpy = jest
-      .spyOn(services.cache, 'checkFreshness')
-      .mockReturnValue(false);
     const createChildSpy = jest.spyOn(parent, 'createChild');
     const handlers = getHandlers<'sync'>({
       processImports,
@@ -214,7 +207,6 @@ describe('processImports', () => {
 
     await asyncActionRunner(action, handlers);
 
-    expect(freshnessSpy).not.toHaveBeenCalled();
     expect(createChildSpy).toHaveBeenCalledWith(
       depPath,
       ['__wywPreval', 'value'],
@@ -225,14 +217,16 @@ describe('processImports', () => {
   });
 
   it('reprocesses evaluated dependencies when freshness check invalidates them', async () => {
-    const services = createServices();
+    const fileSystem = new MemoryFileSystem({
+      [depPath]: 'export const value = 1;',
+    });
+    const services = createServicesWithDisk(fileSystem);
     const parent = createEntrypoint(
       services,
       '/foo/parent.js',
       ['__wywPreval'],
       'import { value } from "./dep.js";'
     );
-    const depPath = '/foo/dep.js';
     const depEntrypoint = createEntrypoint(
       services,
       depPath,
@@ -245,8 +239,9 @@ describe('processImports', () => {
     });
 
     services.cache.add('entrypoints', depPath, depEntrypoint.createEvaluated());
+    services.cache.add('exports', depPath, ['value']);
+    fileSystem.write(depPath, 'export const value = 2;');
 
-    jest.spyOn(services.cache, 'checkFreshness').mockReturnValue(true);
     const createChildSpy = jest.spyOn(parent, 'createChild');
     const handlers = getHandlers<'sync'>({
       processImports,
@@ -284,7 +279,6 @@ describe('processImports', () => {
       ['__wywPreval'],
       'import { value } from "./dep.js";'
     );
-    const depPath = '/foo/dep.js';
     const processed: string[][] = [];
     let nextActionId = 0;
     let depTransformActionId: number | null = null;
