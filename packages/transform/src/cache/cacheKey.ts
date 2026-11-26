@@ -1,4 +1,4 @@
-import { stripQueryAndHash } from '../utils/parseRequest';
+import { stripQueryAndHash } from '@wyw-in-js/shared';
 
 declare const brand: unique symbol;
 
