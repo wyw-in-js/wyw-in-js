@@ -256,41 +256,6 @@ async function runStaticPureCallCase() {
   }
 }
 
-// The entry imports both values through a barrel of two `export *`
-// declarations; the static strategy fails the build unless both resolve.
-async function runStaticStarExportCase() {
-  const outDir = path.resolve(PKG_DIR, 'dist-static-star-export');
-
-  try {
-    await fs.rm(outDir, { recursive: true, force: true });
-    await build({
-      build: {
-        cssMinify: false,
-        outDir,
-        rollupOptions: {
-          input: path.resolve(PKG_DIR, 'src/static-star-export/index.ts'),
-        },
-      },
-      configFile: false,
-      logLevel: 'silent',
-      plugins: [wyw({ eval: { strategy: 'static' } })],
-      root: PKG_DIR,
-    });
-
-    const cssFile = await findFileMatching(outDir, (filePath) =>
-      filePath.endsWith('.css')
-    );
-    const css = normalizeLineEndings(await fs.readFile(cssFile, 'utf-8'));
-    for (const declaration of [/color:\s*rebeccapurple/, /margin:\s*14px/]) {
-      if (!declaration.test(css)) {
-        throw new Error(`Expected ${declaration} in the CSS, got:\n${css}`);
-      }
-    }
-  } finally {
-    await fs.rm(outDir, { recursive: true, force: true });
-  }
-}
-
 // The entry is transformed before button.js, which re-exports a runtime value
 // and uses it in its own style. The entry's evaluation loads button.js only
 // for that value; button.js must still emit its own CSS afterwards.
@@ -799,9 +764,6 @@ const main = async () => {
 
   console.log(colors.blue('Running case:'), 'staticPureCall');
   await runStaticPureCallCase();
-
-  console.log(colors.blue('Running case:'), 'staticStarExport');
-  await runStaticStarExportCase();
 
   console.log(colors.blue('Running case:'), 'reexportedValue');
   await runReexportedValueCase();

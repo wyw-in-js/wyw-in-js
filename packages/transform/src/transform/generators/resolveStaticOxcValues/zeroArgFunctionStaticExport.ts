@@ -13,7 +13,6 @@ import { collectStaticExpressionDependencies } from './staticExpressionDependenc
 import type {
   ExportTarget,
   ResolveStaticImportValue,
-  StaticExportMemo,
   StaticExportResult,
 } from './types';
 
@@ -53,7 +52,7 @@ export function* resolveZeroArgFunctionStaticExport(
   program: Program,
   target: Extract<ExportTarget, { kind: 'expression' }>,
   stack: Set<string>,
-  memo: StaticExportMemo,
+  memo: Map<string, StaticExportResult | null>,
   resolveImportValue: ResolveStaticImportValue
 ): SyncScenarioFor<StaticExportResult | null> {
   const returnExpression = zeroArgFunctionReturnExpression(target.expression);

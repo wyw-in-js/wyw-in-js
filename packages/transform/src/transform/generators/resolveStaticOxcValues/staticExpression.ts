@@ -1,15 +1,31 @@
 /* eslint-disable no-restricted-syntax,no-continue,@typescript-eslint/no-use-before-define */
 
-import type { Expression, Node } from 'oxc-parser';
+import type {
+  Expression,
+  ImportDeclaration,
+  ImportSpecifier,
+  ModuleExportName,
+  Node,
+  Program,
+} from 'oxc-parser';
 
 import { createOxcStaticCallableValue } from '../../../utils/collectOxcTemplateDependencies';
 import { getOxcNodeChildren } from '../../../utils/oxc/ast';
 import { parseOxcFragmentProgram } from '../../../utils/oxc/parse';
+import {
+  isTypeOnlyImport,
+  isTypeOnlyImportSpecifier,
+} from '../../../utils/oxc/typeOnlyImport';
 import type {
   AnyNode,
+  CollectImportBindingsOptions,
+  ImportBinding,
   StaticExportResult,
   StaticExpressionOptions,
 } from './types';
+
+export const moduleExportName = (node: ModuleExportName): string =>
+  node.type === 'Literal' ? String(node.value) : node.name;
 
 export const unwrapExpression = (expr: Node): Node => {
   let current = expr;
@@ -191,6 +207,70 @@ export const isSafeStaticExpression = (
   return false;
 };
 
+export const getImportBinding = (
+  statement: ImportDeclaration,
+  specifier: ImportDeclaration['specifiers'][number],
+  options: CollectImportBindingsOptions = {}
+): ImportBinding | null => {
+  const local = specifier.local?.name;
+  if (!local) {
+    return null;
+  }
+
+  if (specifier.type === 'ImportNamespaceSpecifier') {
+    return options.includeNamespace
+      ? {
+          imported: '*',
+          local,
+          source: statement.source.value,
+        }
+      : null;
+  }
+
+  if (specifier.type === 'ImportDefaultSpecifier') {
+    return {
+      imported: 'default',
+      local,
+      source: statement.source.value,
+    };
+  }
+
+  if (specifier.type !== 'ImportSpecifier') {
+    return null;
+  }
+
+  if (isTypeOnlyImportSpecifier(statement, specifier)) {
+    return null;
+  }
+
+  return {
+    imported: moduleExportName((specifier as ImportSpecifier).imported),
+    local,
+    source: statement.source.value,
+  };
+};
+
+export const collectImportBindings = (
+  program: Program,
+  options: CollectImportBindingsOptions = {}
+): Map<string, ImportBinding> => {
+  const result = new Map<string, ImportBinding>();
+
+  program.body.forEach((statement) => {
+    if (statement.type !== 'ImportDeclaration' || isTypeOnlyImport(statement)) {
+      return;
+    }
+
+    statement.specifiers.forEach((specifier) => {
+      const binding = getImportBinding(statement, specifier, options);
+      if (binding) {
+        result.set(binding.local, binding);
+      }
+    });
+  });
+
+  return result;
+};
 export const parseStaticExpressionSource = (
   source: string,
   filename: string

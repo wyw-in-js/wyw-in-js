@@ -31,8 +31,8 @@ import {
 import type {
   AnyNode,
   ExportTarget,
-  StaticExportMemo,
   StaticExportResolverContext,
+  StaticExportResult,
 } from './types';
 
 export const isObjectAssignCallee = (program: Program, expr: Node): boolean => {
@@ -414,7 +414,7 @@ export function* resolveObjectAssignAliasExpressionValue(
   expression: Expression,
   ignoredMutableCallArgumentNames: Set<string>,
   stack: Set<string>,
-  memo: StaticExportMemo,
+  memo: Map<string, StaticExportResult | null>,
   resolvers: StaticExportResolverContext
 ): SyncScenarioFor<ObjectAssignAliasPropertyResolution | null> {
   const staticDependencies = collectStaticExpressionDependencies(
@@ -484,7 +484,7 @@ export function* resolveObjectAssignAliasPropertyValue(
   expression: Expression,
   ignoredMutableCallArgumentNames: Set<string>,
   stack: Set<string>,
-  memo: StaticExportMemo,
+  memo: Map<string, StaticExportResult | null>,
   resolvers: StaticExportResolverContext
 ): SyncScenarioFor<ObjectAssignAliasPropertyResolution | null> {
   const expressionValue = yield* resolveObjectAssignAliasExpressionValue(
@@ -534,7 +534,7 @@ export function* resolveObjectAssignAliasValue(
   alias: Expression,
   ignoredMutableCallArgumentNames: Set<string>,
   stack: Set<string>,
-  memo: StaticExportMemo,
+  memo: Map<string, StaticExportResult | null>,
   resolvers: StaticExportResolverContext
 ): SyncScenarioFor<{
   dependencies: string[];
@@ -608,7 +608,7 @@ export function* resolveObjectAssignAliasValues(
   program: Program,
   aliases: Expression[],
   stack: Set<string>,
-  memo: StaticExportMemo,
+  memo: Map<string, StaticExportResult | null>,
   resolvers: StaticExportResolverContext
 ): SyncScenarioFor<ObjectAssignAliasResolution | null> {
   const dependencies = new Set<string>();

@@ -11,6 +11,10 @@ export type ImportBinding = {
   source: string;
 };
 
+export type CollectImportBindingsOptions = {
+  includeNamespace?: boolean;
+};
+
 export type ExportTarget =
   | {
       expression: Expression;
@@ -37,34 +41,6 @@ export type StaticExportResult = {
   value: unknown;
 };
 
-// A failed export resolution, with the files it keeps: the export file, every
-// star source it checked and the files of the refused links of its chain. An
-// edit of any of them can change the answer.
-export type StaticExportRefusal = {
-  dependencies: string[];
-  refused: true;
-};
-
-export type StaticExportOutcome = StaticExportRefusal | StaticExportResult;
-
-// The memo of one resolution: the outcome of each export, keyed by
-// `${filename}\0${exportedName}`, and the resolved file of each `export *`
-// source, keyed by `${importer}\0${source}` (null when it does not resolve).
-// Resolving a source does not depend on the name looked up through it.
-export type StaticExportMemo = {
-  outcomes: Map<string, StaticExportOutcome>;
-  starSources: Map<string, string | null>;
-};
-
-export const createStaticExportMemo = (): StaticExportMemo => ({
-  outcomes: new Map(),
-  starSources: new Map(),
-});
-
-export const isStaticExportRefusal = (
-  outcome: StaticExportOutcome
-): outcome is StaticExportRefusal => 'refused' in outcome;
-
 // Static cache entries keep one version per file: an entry answers only the
 // content hash and the raw request name (query included) it was computed for.
 export type StaticFileAnalysis = {
@@ -86,21 +62,20 @@ export type StaticMetadataPreevalCacheEntry = {
   result: ReturnType<typeof runOxcPreevalStage> | null;
 };
 
-// Both kinds of entry are current only while the files they read keep their
-// hashes. Refusals also carry an attempt counter so we can retry a bounded
-// number of times before accepting the failure as stable. This avoids both:
+// Null entries carry an attempt counter so we can retry a bounded number of
+// times before accepting the failure as stable. This avoids both:
 // (a) poisoning the cache forever from a transient resolver failure
 // (b) thundering-herd retries where every consumer re-walks a stable miss
 export type StaticExportCacheEntry = {
   codeHash: string;
-  dependencyHashes: Map<string, string>;
   filename: string;
 } & (
   | {
       attempts: number;
-      result: StaticExportRefusal;
+      result: null;
     }
   | {
+      dependencyHashes: Map<string, string>;
       result: StaticExportResult;
     }
 );
@@ -177,7 +152,7 @@ export type ResolveStaticImportValue = (
   importer: string,
   binding: Pick<ImportBinding, 'imported' | 'source'>,
   stack: Set<string>,
-  memo: StaticExportMemo
+  memo: Map<string, StaticExportResult | null>
 ) => SyncScenarioFor<StaticExportResult | null>;
 
 export type ResolveStaticExportValue = (
@@ -185,7 +160,7 @@ export type ResolveStaticExportValue = (
   filename: string,
   exportedName: string,
   stack: Set<string>,
-  memo: StaticExportMemo
+  memo: Map<string, StaticExportResult | null>
 ) => SyncScenarioFor<StaticExportResult | null>;
 
 export type StaticExportResolverContext = {

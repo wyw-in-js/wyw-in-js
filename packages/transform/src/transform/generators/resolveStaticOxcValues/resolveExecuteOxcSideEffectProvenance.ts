@@ -7,7 +7,7 @@ import { stripQueryAndHash } from '@wyw-in-js/shared';
 import type { OxcStaticValueCandidate } from '../../../utils/collectOxcTemplateDependencies';
 import type { ITransformAction, SyncScenarioFor } from '../../types';
 import { resolveCandidateSideEffectProvenance } from './candidateResolver';
-import { createStaticExportMemo } from './types';
+import type { StaticExportResult } from './types';
 
 /**
  * Collects only CSS side-effect provenance for execute evaluation. Candidate
@@ -35,7 +35,7 @@ export function* resolveExecuteOxcSideEffectProvenance(
   const executeSideEffectDependencies = new Set(
     preevalResult.executeSideEffectDependencies ?? []
   );
-  const memo = createStaticExportMemo();
+  const memo = new Map<string, StaticExportResult | null>();
 
   for (const candidate of candidates) {
     if (

@@ -3,14 +3,13 @@
 import type { Program } from 'oxc-parser';
 
 import { evaluateOxcStaticExpressionAt } from '../../../utils/collectOxcTemplateDependencies';
-import {
-  getOxcExportTable,
-  getOxcNamedImport,
-} from '../../../utils/oxcExportTable';
 import type { ITransformAction, SyncScenarioFor } from '../../types';
 import { getStaticBindings } from './environment';
 import { findTopLevelConstExpression } from './programAnalysis';
-import { bindStaticResolvedValue } from './staticExpression';
+import {
+  collectImportBindings,
+  bindStaticResolvedValue,
+} from './staticExpression';
 import { collectStaticExpressionDependencies } from './staticExpressionDependencies';
 import {
   mergeStaticObjectAssignAliases,
@@ -21,7 +20,6 @@ import {
 import { isStaticWYWMetaValue } from './processorStaticModel';
 import type {
   ExportTarget,
-  StaticExportMemo,
   StaticExportResolverContext,
   StaticExportResult,
 } from './types';
@@ -33,7 +31,7 @@ export function* resolveObjectAssignStaticExport(
   program: Program,
   target: Extract<ExportTarget, { kind: 'expression' }>,
   stack: Set<string>,
-  memo: StaticExportMemo,
+  memo: Map<string, StaticExportResult | null>,
   resolvers: StaticExportResolverContext
 ): SyncScenarioFor<StaticExportResult | null> {
   const objectAssignAliases = objectAssignAliasExpressionsForTarget(
@@ -48,11 +46,9 @@ export function* resolveObjectAssignStaticExport(
     return null;
   }
 
+  const imports = collectImportBindings(program);
   if (objectAssignTarget.type === 'Identifier') {
-    const importBinding = getOxcNamedImport(
-      getOxcExportTable(program),
-      objectAssignTarget.name
-    );
+    const importBinding = imports.get(objectAssignTarget.name);
     if (importBinding) {
       const resolved = yield* resolvers.resolveImportValue(
         action,

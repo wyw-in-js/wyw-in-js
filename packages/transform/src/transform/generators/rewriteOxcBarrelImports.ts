@@ -26,7 +26,6 @@ import type {
   BarrelResolvedBinding,
   RawBarrelManifest,
 } from '../barrelManifest.types';
-import { getDirectExportsForFile } from './barrelDirectExports';
 import {
   createOxcBarrelAnalysisServices as analysisScope,
   publishOxcBarrelDependencies as publishDependencies,
@@ -604,15 +603,11 @@ function* getStarCandidates(
     };
   }
 
-  const exports = yield* getDirectExportsForFile.call(
+  const exports = yield* getExportsForFile.call(
     this,
     analysisServices,
     targetResolved
   );
-  if (!exports.complete) {
-    return { candidates: [], complete: false, dependencies: [] };
-  }
-
   const dependencies = yield* getWildcardExportDependencies.call(
     this,
     analysisServices,
@@ -621,7 +616,7 @@ function* getStarCandidates(
   );
 
   return {
-    candidates: exports.names
+    candidates: exports
       .filter((exported) => exported !== 'default')
       .map((exported) => ({
         binding: {
@@ -660,17 +655,13 @@ function* getWildcardExportDependencies(
     return [];
   }
 
-  const exportNames = yield* getDirectExportsForFile.call(
+  const exportNames = yield* getExportsForFile.call(
     this,
     analysisServices,
     filename
   );
-  if (!exportNames.complete) {
-    return [];
-  }
-
   this.entrypoint.assertNotSuperseded();
-  publishExports(this, filename, exportNames.names);
+  publishExports(this, filename, exportNames);
 
   const wildcardReexports = collectOxcExportsAndImports(
     loadedAndParsed.code,
@@ -722,6 +713,26 @@ function* getWildcardExportDependencies(
   publishDependencies(this, 'exports', filename, dependencies);
 
   return [...dependencies];
+}
+
+function* getExportsForFile(
+  this: ITransformAction,
+  services: Services,
+  filename: string
+): Generator<any, string[], any> {
+  const entrypoint = createAnalysisEntrypoint(
+    services,
+    filename,
+    undefined,
+    this.entrypoint.getGraphTraversalTokenForServices(services)
+  );
+  return yield* this.getNext(
+    'getExports',
+    entrypoint,
+    undefined,
+    null,
+    services
+  );
 }
 
 function* getOrBuildOxcBarrelManifest(

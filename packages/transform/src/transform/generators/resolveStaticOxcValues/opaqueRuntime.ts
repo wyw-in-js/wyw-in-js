@@ -8,7 +8,6 @@ import { stripQueryAndHash } from '@wyw-in-js/shared';
 
 import { oxcShaker } from '../../../shaker';
 import { getOxcNodeChildren } from '../../../utils/oxc/ast';
-import { getOxcExportTable } from '../../../utils/oxcExportTable';
 import type { ITransformAction, SyncScenarioFor } from '../../types';
 import { hashStaticContent, getStaticMetadataPreevalResult } from './cache';
 import { resolveDependency } from './dependencies';
@@ -23,12 +22,16 @@ import {
   collectWYWMetaExtendsExpressionsDeep,
   isStaticMetaObjectExpression,
 } from './processorStaticModel';
-import { isSafeStaticExpression, unwrapExpression } from './staticExpression';
+import {
+  collectImportBindings,
+  isSafeStaticExpression,
+  unwrapExpression,
+} from './staticExpression';
 import { rootIdentifierName } from './staticExpressionDependencies';
 import type { ImportBinding, OpaqueRuntimeImportProof } from './types';
 
 export const isKnownOpaqueRuntimeWrapperImport = (
-  binding: Readonly<ImportBinding> | undefined
+  binding: ImportBinding | undefined
 ): boolean => {
   if (!binding) {
     return false;
@@ -42,7 +45,7 @@ export const isKnownOpaqueRuntimeWrapperImport = (
 
 export const isKnownOpaqueRuntimeWrapperCallee = (
   expr: Node,
-  imports: ReadonlyMap<string, Readonly<ImportBinding>>
+  imports: Map<string, ImportBinding>
 ): boolean => {
   const callee = unwrapExpression(expr);
   if (callee.type === 'Identifier') {
@@ -65,7 +68,7 @@ export const isOpaqueRuntimeComponentExpression = (
   opaqueImportNames: Set<string> = new Set(),
   seen: Set<string> = new Set()
 ): boolean => {
-  const { imports } = getOxcExportTable(program);
+  const imports = collectImportBindings(program, { includeNamespace: true });
   const unwrapped = unwrapExpression(expr);
 
   if (isStaticMetaObjectExpression(unwrapped)) {
@@ -279,7 +282,7 @@ export function* resolveExportAsOpaqueRuntimeImport(
     return resolved;
   }
 
-  const { imports } = getOxcExportTable(program);
+  const imports = collectImportBindings(program, { includeNamespace: true });
   const referencedNames = new Set<string>();
   collectOpaqueRuntimeReferenceNames(
     program,
@@ -429,7 +432,7 @@ export function* collectOpaqueRuntimeImportProof(
     };
   }
 
-  const { imports } = getOxcExportTable(program);
+  const imports = collectImportBindings(program, { includeNamespace: true });
   const referencedNames = new Set<string>();
   extendsExpressions.forEach((extendsExpression) =>
     collectOpaqueRuntimeReferenceNames(
