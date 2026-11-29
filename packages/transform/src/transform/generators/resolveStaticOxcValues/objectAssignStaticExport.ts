@@ -21,6 +21,7 @@ import {
 import { isStaticWYWMetaValue } from './processorStaticModel';
 import type {
   ExportTarget,
+  StaticExportMemo,
   StaticExportResolverContext,
   StaticExportResult,
 } from './types';
@@ -32,7 +33,7 @@ export function* resolveObjectAssignStaticExport(
   program: Program,
   target: Extract<ExportTarget, { kind: 'expression' }>,
   stack: Set<string>,
-  memo: Map<string, StaticExportResult | null>,
+  memo: StaticExportMemo,
   resolvers: StaticExportResolverContext
 ): SyncScenarioFor<StaticExportResult | null> {
   const objectAssignAliases = objectAssignAliasExpressionsForTarget(

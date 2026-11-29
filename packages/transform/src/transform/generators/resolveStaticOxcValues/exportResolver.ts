@@ -24,16 +24,56 @@ import { resolveProcessorStaticExport } from './processorStaticExport';
 import { resolveStarExport } from './starExports';
 import { bindStaticResolvedValue } from './staticExpression';
 import { collectStaticExpressionDependencies } from './staticExpressionDependencies';
-import type { ImportBinding, StaticExportResult } from './types';
+import { isStaticExportRefusal } from './types';
+import type {
+  ImportBinding,
+  StaticExportMemo,
+  StaticExportOutcome,
+  StaticExportRefusal,
+  StaticExportResolverContext,
+  StaticExportResult,
+} from './types';
 import { resolveZeroArgFunctionStaticExport } from './zeroArgFunctionStaticExport';
+
+const refusal = (dependencies: Iterable<string>): StaticExportRefusal => ({
+  dependencies: [...new Set(dependencies)],
+  refused: true,
+});
+
+const resultOf = (outcome: StaticExportOutcome): StaticExportResult | null =>
+  isStaticExportRefusal(outcome) ? null : outcome;
 
 export function* resolveImportValue(
   action: ITransformAction,
   importer: string,
   binding: Pick<ImportBinding, 'imported' | 'source'>,
   stack: Set<string>,
-  memo: Map<string, StaticExportResult | null>
+  memo: StaticExportMemo
 ): SyncScenarioFor<StaticExportResult | null> {
+  return resultOf(
+    yield* resolveImportOutcome(action, importer, binding, stack, memo)
+  );
+}
+
+export function* resolveStaticExport(
+  action: ITransformAction,
+  filename: string,
+  exportedName: string,
+  stack: Set<string>,
+  memo: StaticExportMemo
+): SyncScenarioFor<StaticExportResult | null> {
+  return resultOf(
+    yield* resolveExportOutcome(action, filename, exportedName, stack, memo)
+  );
+}
+
+function* resolveImportOutcome(
+  action: ITransformAction,
+  importer: string,
+  binding: Pick<ImportBinding, 'imported' | 'source'>,
+  stack: Set<string>,
+  memo: StaticExportMemo
+): SyncScenarioFor<StaticExportOutcome> {
   const dependency = yield* resolveDependency(
     action,
     importer,
@@ -49,17 +89,17 @@ export function* resolveImportValue(
       source: binding.source,
       status: 'rejected',
     });
-    return null;
+    return refusal([]);
   }
 
-  const resolved = yield* resolveStaticExport(
+  const resolved = yield* resolveExportOutcome(
     action,
     dependency.resolved,
     binding.imported,
     stack,
     memo
   );
-  if (!resolved) {
+  if (isStaticExportRefusal(resolved)) {
     debugStaticResolve(action, {
       dependency: dependency.resolved,
       filename: importer,
@@ -69,7 +109,7 @@ export function* resolveImportValue(
       source: binding.source,
       status: 'rejected',
     });
-    return null;
+    return resolved;
   }
 
   debugStaticResolve(action, {
@@ -91,20 +131,26 @@ export function* resolveImportValue(
     value: resolved.value,
   };
 }
-export function* resolveStaticExport(
+
+// Resolves one export. A refusal carries the export file, the star sources
+// it checked and the files of the nested refusals; the files of a nested
+// resolved value are not kept with it.
+function* resolveExportOutcome(
   action: ITransformAction,
   filename: string,
   exportedName: string,
   stack: Set<string>,
-  memo: Map<string, StaticExportResult | null>
-): SyncScenarioFor<StaticExportResult | null> {
+  memo: StaticExportMemo
+): SyncScenarioFor<StaticExportOutcome> {
   const memoKey = `${filename}\0${exportedName}`;
-  if (memo.has(memoKey)) {
-    return memo.get(memoKey) ?? null;
+  const memoized = memo.get(memoKey);
+  if (memoized) {
+    return memoized;
   }
 
   if (stack.has(memoKey)) {
-    memo.set(memoKey, null);
+    const cyclic = refusal([filename]);
+    memo.set(memoKey, cyclic);
     debugStaticResolve(action, {
       exported: exportedName,
       filename,
@@ -112,14 +158,15 @@ export function* resolveStaticExport(
       reason: 'cyclic-export',
       status: 'rejected',
     });
-    return null;
+    return cyclic;
   }
 
   stack.add(memoKey);
 
   const analysis = getStaticFileAnalysis(action, filename);
   if (!analysis) {
-    memo.set(memoKey, null);
+    const unreadable = refusal([filename]);
+    memo.set(memoKey, unreadable);
     stack.delete(memoKey);
     debugStaticResolve(action, {
       exported: exportedName,
@@ -128,23 +175,39 @@ export function* resolveStaticExport(
       reason: 'ignored-or-non-oxc',
       status: 'rejected',
     });
-    return null;
+    return unreadable;
   }
 
   const { code, codeHash, program } = analysis;
-  const finish = (
-    result: StaticExportResult | null
-  ): StaticExportResult | null => {
-    memo.set(memoKey, result);
+  const checked = new Set<string>([filename]);
+  const track = (outcome: StaticExportOutcome): StaticExportResult | null => {
+    if (!isStaticExportRefusal(outcome)) {
+      return outcome;
+    }
+
+    outcome.dependencies.forEach((item) => checked.add(item));
+    return null;
+  };
+  const frame: StaticExportResolverContext = {
+    *resolveImportValue(...args) {
+      return track(yield* resolveImportOutcome(...args));
+    },
+    *resolveStaticExport(...args) {
+      return track(yield* resolveExportOutcome(...args));
+    },
+  };
+  const finish = (result: StaticExportResult | null): StaticExportOutcome => {
+    const outcome = result ?? refusal(checked);
+    memo.set(memoKey, outcome);
     stack.delete(memoKey);
     setStaticExportCachedResult(
       action,
       filename,
       exportedName,
       codeHash,
-      result
+      outcome
     );
-    return result;
+    return outcome;
   };
 
   const cachedResult = getStaticExportCachedResult(
@@ -184,8 +247,9 @@ export function* resolveStaticExport(
       !table.exports.has(exportedName)
         ? yield* resolveStarExport(action, filename, table, exportedName)
         : null;
+    star?.checked.forEach((item) => checked.add(item));
     const resolved = star?.origin
-      ? yield* resolveStaticExport(
+      ? yield* frame.resolveStaticExport(
           action,
           star.origin,
           exportedName,
@@ -216,7 +280,7 @@ export function* resolveStaticExport(
   }
 
   if (target.kind === 'import') {
-    const resolved = yield* resolveImportValue(
+    const resolved = yield* frame.resolveImportValue(
       action,
       filename,
       target,
@@ -235,11 +299,6 @@ export function* resolveStaticExport(
     return finish(resolved);
   }
 
-  const resolvers = {
-    resolveImportValue,
-    resolveStaticExport,
-  };
-
   const objectAssignResult = yield* resolveObjectAssignStaticExport(
     action,
     filename,
@@ -248,7 +307,7 @@ export function* resolveStaticExport(
     target,
     stack,
     memo,
-    resolvers
+    frame
   );
   if (objectAssignResult) {
     debugStaticResolve(action, {
@@ -269,7 +328,7 @@ export function* resolveStaticExport(
     target,
     stack,
     memo,
-    resolveImportValue
+    frame.resolveImportValue
   );
   if (zeroArgFunctionResult) {
     debugStaticResolve(action, {
@@ -362,7 +421,7 @@ export function* resolveStaticExport(
       exportedName,
       stack,
       memo,
-      resolvers
+      frame
     );
     if (metadataResult) {
       debugStaticResolve(action, {
@@ -459,7 +518,7 @@ export function* resolveStaticExport(
       continue;
     }
 
-    const resolved = yield* resolveImportValue(
+    const resolved = yield* frame.resolveImportValue(
       action,
       filename,
       binding,
@@ -536,7 +595,7 @@ export function* resolveStaticExport(
       exportedName,
       stack,
       memo,
-      resolvers
+      frame
     );
     if (metadataResult) {
       debugStaticResolve(action, {
