@@ -143,14 +143,14 @@ function* resolveExportOutcome(
   memo: StaticExportMemo
 ): SyncScenarioFor<StaticExportOutcome> {
   const memoKey = `${filename}\0${exportedName}`;
-  const memoized = memo.get(memoKey);
+  const memoized = memo.outcomes.get(memoKey);
   if (memoized) {
     return memoized;
   }
 
   if (stack.has(memoKey)) {
     const cyclic = refusal([filename]);
-    memo.set(memoKey, cyclic);
+    memo.outcomes.set(memoKey, cyclic);
     debugStaticResolve(action, {
       exported: exportedName,
       filename,
@@ -166,7 +166,7 @@ function* resolveExportOutcome(
   const analysis = getStaticFileAnalysis(action, filename);
   if (!analysis) {
     const unreadable = refusal([filename]);
-    memo.set(memoKey, unreadable);
+    memo.outcomes.set(memoKey, unreadable);
     stack.delete(memoKey);
     debugStaticResolve(action, {
       exported: exportedName,
@@ -198,7 +198,7 @@ function* resolveExportOutcome(
   };
   const finish = (result: StaticExportResult | null): StaticExportOutcome => {
     const outcome = result ?? refusal(checked);
-    memo.set(memoKey, outcome);
+    memo.outcomes.set(memoKey, outcome);
     stack.delete(memoKey);
     setStaticExportCachedResult(
       action,
@@ -217,7 +217,7 @@ function* resolveExportOutcome(
     codeHash
   );
   if (cachedResult !== undefined) {
-    memo.set(memoKey, cachedResult);
+    memo.outcomes.set(memoKey, cachedResult);
     stack.delete(memoKey);
     return cachedResult;
   }
@@ -245,7 +245,13 @@ function* resolveExportOutcome(
       exportedName !== 'default' &&
       exportedName !== '*' &&
       !table.exports.has(exportedName)
-        ? yield* resolveStarExport(action, filename, table, exportedName)
+        ? yield* resolveStarExport(
+            action,
+            filename,
+            table,
+            exportedName,
+            memo.starSources
+          )
         : null;
     star?.checked.forEach((item) => checked.add(item));
     const resolved = star?.origin

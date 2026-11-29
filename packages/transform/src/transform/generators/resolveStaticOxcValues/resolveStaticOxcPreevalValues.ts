@@ -27,7 +27,8 @@ import {
 } from './processorStaticModel';
 import { resolveExecuteOxcSideEffectProvenance } from './resolveExecuteOxcSideEffectProvenance';
 import { runtimeCallbackPlaceholder } from './staticExpression';
-import type { StaticExportMemo, StaticExportResult } from './types';
+import { createStaticExportMemo } from './types';
+import type { StaticExportResult } from './types';
 
 export function* resolveStaticOxcPreevalValues(
   this: ITransformAction
@@ -142,7 +143,7 @@ export function* resolveStaticOxcPreevalValues(
   const staticNullWYWMetaExtendsHelpers = new Set(
     preevalResult.staticNullWYWMetaExtendsHelpers ?? []
   );
-  const memo: StaticExportMemo = new Map();
+  const memo = createStaticExportMemo();
   let opaqueRuntimeBaseHelpers = new Set<string>();
   let resolveSameFileStaticWYWMetaHelpers: ReturnType<
     typeof createSameFileStaticWYWMetaHelperResolver
