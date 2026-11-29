@@ -11,10 +11,6 @@ export type ImportBinding = {
   source: string;
 };
 
-export type CollectImportBindingsOptions = {
-  includeNamespace?: boolean;
-};
-
 export type ExportTarget =
   | {
       expression: Expression;

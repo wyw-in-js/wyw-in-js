@@ -3,13 +3,14 @@
 import type { Program } from 'oxc-parser';
 
 import { evaluateOxcStaticExpressionAt } from '../../../utils/collectOxcTemplateDependencies';
+import {
+  getOxcExportTable,
+  getOxcNamedImport,
+} from '../../../utils/oxcExportTable';
 import type { ITransformAction, SyncScenarioFor } from '../../types';
 import { getStaticBindings } from './environment';
 import { findTopLevelConstExpression } from './programAnalysis';
-import {
-  collectImportBindings,
-  bindStaticResolvedValue,
-} from './staticExpression';
+import { bindStaticResolvedValue } from './staticExpression';
 import { collectStaticExpressionDependencies } from './staticExpressionDependencies';
 import {
   mergeStaticObjectAssignAliases,
@@ -46,9 +47,11 @@ export function* resolveObjectAssignStaticExport(
     return null;
   }
 
-  const imports = collectImportBindings(program);
   if (objectAssignTarget.type === 'Identifier') {
-    const importBinding = imports.get(objectAssignTarget.name);
+    const importBinding = getOxcNamedImport(
+      getOxcExportTable(program),
+      objectAssignTarget.name
+    );
     if (importBinding) {
       const resolved = yield* resolvers.resolveImportValue(
         action,

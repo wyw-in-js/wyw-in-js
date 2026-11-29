@@ -5,6 +5,7 @@ import {
   isOxcStaticSerializableValue,
   lookupStaticBinding,
 } from '../../../utils/collectOxcTemplateDependencies';
+import { getOxcExportTable } from '../../../utils/oxcExportTable';
 import type { ITransformAction, SyncScenarioFor } from '../../types';
 import {
   getStaticExportCachedResult,
@@ -20,10 +21,7 @@ import {
 } from './exportTargets';
 import { resolveObjectAssignStaticExport } from './objectAssignStaticExport';
 import { resolveProcessorStaticExport } from './processorStaticExport';
-import {
-  bindStaticResolvedValue,
-  collectImportBindings,
-} from './staticExpression';
+import { bindStaticResolvedValue } from './staticExpression';
 import { collectStaticExpressionDependencies } from './staticExpressionDependencies';
 import type { ImportBinding, StaticExportResult } from './types';
 import { resolveZeroArgFunctionStaticExport } from './zeroArgFunctionStaticExport';
@@ -275,8 +273,7 @@ export function* resolveStaticExport(
   const staticBindingsForExportShape = getStaticBindings(action);
   const staticHelperLocals = new Set<string>();
   if (staticBindingsForExportShape) {
-    const fileImports = collectImportBindings(program);
-    for (const [local, binding] of fileImports) {
+    for (const [local, binding] of getOxcExportTable(program).imports) {
       if (
         !binding.imported ||
         binding.imported === '*' ||
