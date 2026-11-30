@@ -35,14 +35,16 @@ export abstract class CacheFreshness<
   TEntrypoint extends IBaseCachedEntrypoint,
 > {
   /** @internal The owner of every freshness store of this cache. */
-  protected abstract readonly graph: ModuleGraph<TEntrypoint>;
+  protected readonly graph: ModuleGraph<TEntrypoint>;
 
-  protected get loadedSources(): LoadedSources {
-    return this.graph.loadedSources;
-  }
+  protected readonly loadedSources: LoadedSources;
 
-  protected get publishedEntrypoints(): Set<string> {
-    return this.graph.publishedEntrypoints;
+  protected readonly publishedEntrypoints: Set<string>;
+
+  protected constructor(graph: ModuleGraph<TEntrypoint>) {
+    this.graph = graph;
+    this.loadedSources = graph.loadedSources;
+    this.publishedEntrypoints = graph.publishedEntrypoints;
   }
 
   /** @internal */

@@ -13,7 +13,7 @@ import type {
   FileScopedStoreToken,
 } from './cache/fileScopedStore';
 import { type CacheFileSystem, nodeFileSystem } from './cache/fileSystem';
-import { ModuleGraph } from './cache/moduleGraph';
+import { type GraphFacets, ModuleGraph } from './cache/moduleGraph';
 import type { BarrelManifestCacheEntry } from './transform/barrelManifest.types';
 import type { Entrypoint } from './transform/Entrypoint';
 import type { IEvaluatedEntrypoint } from './transform/EvaluatedEntrypoint';
@@ -59,21 +59,19 @@ export class TransformCacheCollection<
   /** @internal */
   public readonly fileSystem: CacheFileSystem;
 
-  /** @internal */
-  protected readonly graph: ModuleGraph<TEntrypoint>;
-
   constructor(caches: Partial<ICaches<TEntrypoint>> = {}) {
-    super(caches.epochOwner);
-    this.fileSystem =
+    const fileSystem =
       caches.fileSystem ?? caches.epochOwner?.fileSystem ?? nodeFileSystem;
-    this.barrelManifests = caches.barrelManifests || new Map();
-    this.entrypoints = caches.entrypoints || new Map();
-    this.exports = caches.exports || new Map();
-    this.graph = new ModuleGraph(this.fileSystem, {
-      barrelManifests: this.barrelManifests,
-      entrypoints: this.entrypoints,
-      exports: this.exports,
-    });
+    const facets: GraphFacets<TEntrypoint> = {
+      barrelManifests: caches.barrelManifests || new Map(),
+      entrypoints: caches.entrypoints || new Map(),
+      exports: caches.exports || new Map(),
+    };
+    super(new ModuleGraph(fileSystem, facets), caches.epochOwner);
+    this.fileSystem = fileSystem;
+    this.barrelManifests = facets.barrelManifests;
+    this.entrypoints = facets.entrypoints;
+    this.exports = facets.exports;
     this.entrypoints.forEach((_value, key) =>
       this.publishedEntrypoints.add(key)
     );
