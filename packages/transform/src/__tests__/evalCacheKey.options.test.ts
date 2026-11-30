@@ -73,4 +73,44 @@ describe('getEvalCacheKey with tagResolver, babelOptions and rules', () => {
     expect(keyOf({ babelOptions: cyclicOf(10n) })).toBe(key);
     expect(keyOf({ babelOptions: cyclicOf(11n) })).not.toBe(key);
   });
+
+  describe('gives another key to a value that spells the encoding of another', () => {
+    const pairs: [title: string, value: unknown, lookalike: unknown][] = [
+      ['a bigint', 10n, { bigint: '10' }],
+      ['a bigint in an array', 10n, ['bigint', '10']],
+      ['a regexp', /x/, { regexp: '/x/' }],
+      ['undefined', undefined, { undefined: true }],
+      [
+        'a function',
+        (source: string) => source,
+        { function: '(source) => source' },
+      ],
+      ['a map', new Map([['a', 1]]), new Map([['b', 2]])],
+      ['a set', new Set([1]), new Set([2])],
+      ['a date', new Date(0), new Date(1)],
+      ['NaN', Number.NaN, null],
+      ['an array', ['a'], { 0: 'a' }],
+    ];
+
+    pairs.forEach(([title, value, lookalike]) => {
+      it(`with ${title}`, () => {
+        expect(keyOf({ babelOptions: { nested: value } })).not.toBe(
+          keyOf({ babelOptions: { nested: lookalike } })
+        );
+      });
+    });
+  });
+});
+
+describe('the default rules of loadWywOptions', () => {
+  it('belong to one set of options: a change of one does not reach another', () => {
+    const first = loadWywOptions({ configFile: false });
+    const { action } = first.rules[0];
+    first.rules[0].action = 'ignore';
+
+    const second = loadWywOptions({ configFile: false });
+
+    expect(second.rules[0].action).toBe(action);
+    expect(keyOf({})).toBe(keyOf({}));
+  });
 });

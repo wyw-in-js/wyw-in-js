@@ -1,7 +1,11 @@
 import { createHash } from 'crypto';
 import path from 'path';
 
-import { canonicalizeForHash, encodeGlobals } from '@wyw-in-js/shared';
+import {
+  canonicalizeForHash,
+  encodeGlobals,
+  isPlainObject,
+} from '@wyw-in-js/shared';
 import type { StrictOptions } from '@wyw-in-js/shared';
 
 import { getEvalBroker } from '../eval/broker';
@@ -40,7 +44,9 @@ const getResolverId = (fn: unknown) => {
 };
 
 /**
- * A JSON value of an option for the eval cache key. A function is its source
+ * A JSON value of an option for the eval cache key. Strings, finite numbers,
+ * booleans and null stay as they are; any other value is an array that starts
+ * with its kind, so two different values never meet. A function is its source
  * text, so that equal options created anew give the same key; a native or a
  * bound function, whose text does not tell it apart, is its id. Never throws.
  */
@@ -51,47 +57,52 @@ const encodeOptionValue = (
 ): unknown => {
   try {
     switch (typeof value) {
+      case 'string':
+      case 'boolean':
+        return value;
+      case 'number':
+        return Number.isFinite(value) && !Object.is(value, -0)
+          ? value
+          : ['number', Object.is(value, -0) ? '-0' : String(value)];
       case 'function': {
         const text = Function.prototype.toString.call(value);
-        return {
-          function: text.includes('[native code]')
-            ? getFunctionId(value)
-            : text,
-        };
+        return [
+          'function',
+          text.includes('[native code]') ? getFunctionId(value) : text,
+        ];
       }
-      case 'bigint':
-        return { bigint: value.toString() };
-      case 'symbol':
-        return { symbol: String(value) };
-      case 'undefined':
-        return { undefined: true };
-      case 'object': {
-        if (value === null) return null;
-        if (value instanceof RegExp) return { regexp: String(value) };
-        if (ancestors.includes(value)) {
-          return { cycle: ancestors.indexOf(value) };
-        }
-        const nextPath = [...ancestors, value];
-        if (Array.isArray(value)) {
-          return value.map((item) =>
-            encodeOptionValue(item, getFunctionId, nextPath)
-          );
-        }
-        const record = value as Record<string, unknown>;
-        return Object.fromEntries(
-          Object.keys(record)
-            .sort()
-            .map((key) => [
-              key,
-              encodeOptionValue(record[key], getFunctionId, nextPath),
-            ])
-        );
-      }
+      case 'object':
+        break;
       default:
-        return value;
+        return [typeof value, String(value)];
     }
+    if (value === null) return null;
+    if (ancestors.includes(value)) {
+      return ['cycle', ancestors.indexOf(value)];
+    }
+    const nextPath = [...ancestors, value];
+    const encode = (item: unknown) =>
+      encodeOptionValue(item, getFunctionId, nextPath);
+    if (Array.isArray(value)) return ['array', ...Array.from(value, encode)];
+    if (value instanceof RegExp) return ['regexp', String(value)];
+    if (value instanceof Date) return ['date', String(value.getTime())];
+    if (value instanceof Map) {
+      return ['map', ...Array.from(value, ([k, v]) => [encode(k), encode(v)])];
+    }
+    if (value instanceof Set) return ['set', ...Array.from(value, encode)];
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .sort()
+      .map((key) => [key, encode(record[key])]);
+    return isPlainObject(value)
+      ? ['object', ...entries]
+      : [
+          'instance',
+          encode(Object.getPrototypeOf(value)?.constructor),
+          ...entries,
+        ];
   } catch {
-    return { unreadable: true };
+    return ['unreadable'];
   }
 };
 
