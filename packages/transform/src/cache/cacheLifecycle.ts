@@ -41,11 +41,9 @@ export interface CacheRecoveryTransition {
   fail(error: Error): void;
 }
 
-/**
- * Until 3.0: the states of the caller's own objects that the deprecated
- * recovery methods bound. An object has one state for every cache, so another
- * cache still names its owner. Minted tokens keep theirs in `TraversalTokens`.
- */
+// Until 3.0: the states of the caller's own objects that the deprecated
+// recovery methods bound. One state for every cache, so another cache still
+// names the owner of an object; minted tokens keep theirs in TraversalTokens.
 const graphTraversalTokenStates = new WeakMap<
   object,
   GraphTraversalTokenState
