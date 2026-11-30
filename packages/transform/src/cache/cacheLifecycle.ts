@@ -15,7 +15,7 @@ import {
 import { CacheFreshness, type PendingUnknownGraph } from './cacheFreshness';
 import { toCacheKey, toRequestId, type RequestId } from './cacheKey';
 import type { IBaseCachedEntrypoint } from './cacheTypes';
-import type { ModuleGraph } from './moduleGraph';
+import type { LoadedSources } from './loadedSource';
 import {
   getTraversalTokenStates,
   type GraphTraversalTokenState,
@@ -98,10 +98,11 @@ export abstract class CacheLifecycle<
   private readonly traversalTokens = new TraversalTokens();
 
   protected constructor(
-    graph: ModuleGraph<TEntrypoint>,
+    loadedSources: LoadedSources,
+    publishedEntrypoints: Set<string>,
     epochOwner?: TransformCacheCollection<IBaseCachedEntrypoint>
   ) {
-    super(graph);
+    super(loadedSources, publishedEntrypoints);
     const self =
       this as unknown as TransformCacheCollection<IBaseCachedEntrypoint>;
     this.epochOwner = (epochOwner ??

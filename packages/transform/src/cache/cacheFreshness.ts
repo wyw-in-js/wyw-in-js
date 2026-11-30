@@ -12,7 +12,7 @@ import { hashDiskContent } from './diskContent';
 import type { CacheFileSystem } from './fileSystem';
 import { isFileStatUnchanged, readFileStat, type FileStat } from './fileStat';
 import type { LoadedSources } from './loadedSource';
-import type { ModuleGraph } from './moduleGraph';
+import { ModuleGraph, type GraphFacets } from './moduleGraph';
 import {
   createDependencySnapshot,
   getEffectiveInvalidationDependencies,
@@ -41,14 +41,27 @@ export abstract class CacheFreshness<
 
   protected readonly publishedEntrypoints: Set<string>;
 
-  protected constructor(graph: ModuleGraph<TEntrypoint>) {
-    this.graph = graph;
-    this.loadedSources = graph.loadedSources;
-    this.publishedEntrypoints = graph.publishedEntrypoints;
+  protected constructor(
+    loadedSources: LoadedSources,
+    publishedEntrypoints: Set<string>
+  ) {
+    this.loadedSources = loadedSources;
+    this.publishedEntrypoints = publishedEntrypoints;
+    // A subclass may declare these fields again after this constructor, so
+    // the graph reads them at each use.
+    this.graph = new ModuleGraph({
+      facets: () => this.graphFacets(),
+      fileSystem: () => this.fileSystem,
+      loadedSources: () => this.loadedSources,
+      publishedEntrypoints: () => this.publishedEntrypoints,
+    });
   }
 
   /** @internal */
   public abstract readonly fileSystem: CacheFileSystem;
+
+  /** @internal The public maps of the cache, as its fields hold them now. */
+  protected abstract graphFacets(): GraphFacets<TEntrypoint>;
 
   /** @internal */
   protected abstract assertEpoch(epoch: TransformCacheEpoch): void;

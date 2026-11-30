@@ -4,6 +4,7 @@ import {
   type IBaseCachedEntrypoint,
 } from '../cache/cacheTypes';
 import { defineFileScopedStore } from '../cache/fileScopedStore';
+import { LoadedSources } from '../cache/loadedSource';
 import {
   type EdgeKind,
   type GraphFacets,
@@ -32,7 +33,14 @@ const createGraph = () => {
       [X, X_TSX, A, B, C].map((path) => [path, `// ${path}\n`])
     )
   );
-  const graph = new ModuleGraph(fileSystem, facets);
+  const loadedSources = new LoadedSources();
+  const publishedEntrypoints = new Set<string>();
+  const graph = new ModuleGraph({
+    facets: () => facets,
+    fileSystem: () => fileSystem,
+    loadedSources: () => loadedSources,
+    publishedEntrypoints: () => publishedEntrypoints,
+  });
 
   const recordExports = (
     id: string,

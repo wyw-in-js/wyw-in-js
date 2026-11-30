@@ -6,9 +6,10 @@
  *   whose key is the `CacheKey` of its cached values.
  * - A node has facets: its entrypoint, its exports, its barrel manifest, the
  *   static facts computed for its file, and its prepared code. The values of
- *   the first three live in the public maps of the cache, which the graph is
- *   given; static facts live here. Prepared code still lives in the eval
- *   broker, which learns about changes through `consumeInvalidation`.
+ *   the first three live in the public maps of the cache, which the graph
+ *   reads from the cache; static facts live here. Prepared code still lives
+ *   in the eval broker, which learns about changes through
+ *   `consumeInvalidation`.
  * - A facet depends on files through edges: an `output` edge carries every
  *   change of the file and of what the file's own output depends on; an
  *   `invalidation` edge carries only the changes of that one file.
@@ -23,9 +24,8 @@
  * The graph answers three questions: `facet` (a facet, if it is current),
  * `recordFacet` (record a facet with its edges at a given generation) and
  * `fileChanged` (a file changed). How a change is detected stays with the
- * cache, which reads and writes this state only through the graph. The
- * calls of the pipeline observer stay in the cache as well. The graph reads
- * files only through the adapter it is given.
+ * cache. The calls of the pipeline observer stay in the cache as well. The
+ * graph reads files only through the adapter of the cache.
  */
 import type { BarrelManifestCacheEntry } from '../transform/barrelManifest.types';
 
@@ -49,13 +49,27 @@ import { FileInvalidations } from './fileInvalidations';
 import { FileScopedStore, type FileScopedStoreToken } from './fileScopedStore';
 import type { CacheFileSystem } from './fileSystem';
 import { readFileStat, type FileStat } from './fileStat';
-import { LoadedSources } from './loadedSource';
+import type { LoadedSources } from './loadedSource';
 
 /** The public maps of a cache: the values of the facets of its nodes. */
 export interface GraphFacets<TEntrypoint extends IBaseCachedEntrypoint> {
   readonly barrelManifests: Map<string, BarrelManifestCacheEntry>;
   readonly entrypoints: Map<string, TEntrypoint>;
   readonly exports: Map<string, string[]>;
+}
+
+/**
+ * The fields of the cache that the graph works with. A subclass of the cache
+ * may declare such a field again, so the graph reads each one when it uses
+ * it, never once when it is created.
+ */
+export interface GraphCacheFields<TEntrypoint extends IBaseCachedEntrypoint> {
+  facets(): GraphFacets<TEntrypoint>;
+  fileSystem(): CacheFileSystem;
+  /** The loaded code of each request, with the disk bytes it came from. */
+  loadedSources(): LoadedSources;
+  /** The keys of the entrypoints published under the current salt. */
+  publishedEntrypoints(): Set<string>;
 }
 
 export type FacetKind = keyof GraphFacets<IBaseCachedEntrypoint>;
@@ -118,12 +132,6 @@ const getEntrypointEdges = (
 export class ModuleGraph<
   TEntrypoint extends IBaseCachedEntrypoint = IBaseCachedEntrypoint,
 > {
-  /** The loaded code of each request, with the disk bytes it came from. */
-  public readonly loadedSources = new LoadedSources();
-
-  /** The keys of the entrypoints published under the current salt. */
-  public readonly publishedEntrypoints = new Set<string>();
-
   private clock = 0;
 
   /** The generation of each file: the clock at its last change. */
@@ -161,10 +169,7 @@ export class ModuleGraph<
     FileScopedStore<unknown>
   >();
 
-  public constructor(
-    private readonly fileSystem: CacheFileSystem,
-    private readonly facets: GraphFacets<TEntrypoint>
-  ) {}
+  public constructor(private readonly cache: GraphCacheFields<TEntrypoint>) {}
 
   /** The current clock: the generation a facet recorded now gets. */
   public generation(): number {
@@ -180,7 +185,7 @@ export class ModuleGraph<
     kind: TKind
   ): FacetValue<TEntrypoint, TKind> | undefined {
     const key = toCacheKey(node.id, node.salt);
-    const value = this.facets[kind].get(key);
+    const value = this.cache.facets()[kind].get(key);
     const record =
       value === undefined ? undefined : this.getFacetRecord(key, kind);
     if (
@@ -323,7 +328,7 @@ export class ModuleGraph<
 
   /** Records a publication of `entrypoint` under the node `key`. */
   public recordPublication(key: CacheKey, entrypoint: unknown): void {
-    this.publishedEntrypoints.add(key);
+    this.cache.publishedEntrypoints().add(key);
     if (
       entrypoint &&
       typeof entrypoint === 'object' &&
@@ -403,7 +408,7 @@ export class ModuleGraph<
     // Virtual/missing sources have no raw baseline. A later unmatched fs
     // revision stays conservative; never infer equivalence from mtime.
     const diskHash = captureDiskBaseline
-      ? hashDiskContent(this.fileSystem, id)
+      ? hashDiskContent(this.cache.fileSystem(), id)
       : undefined;
     if (diskHash !== undefined) {
       this.contentHashes.get(id)!.fs = diskHash;
@@ -413,12 +418,17 @@ export class ModuleGraph<
     }
 
     if (source === 'loaded' && loadedCode !== undefined) {
-      this.loadedSources.record(id, loadedCode, this.contentHashes.get(id)?.fs);
+      this.cache
+        .loadedSources()
+        .record(id, loadedCode, this.contentHashes.get(id)?.fs);
     }
 
     if (source === 'fs') {
       try {
-        this.fileStats.set(id, readFileStat(this.fileSystem, toDiskPath(id)));
+        this.fileStats.set(
+          id,
+          readFileStat(this.cache.fileSystem(), toDiskPath(id))
+        );
       } catch {
         // ignore
       }
@@ -428,7 +438,7 @@ export class ModuleGraph<
   /** Forgets the hashes and the loaded code of `id`. */
   public forgetFingerprint(id: RequestId): void {
     this.contentHashes.delete(id);
-    this.loadedSources.delete(id);
+    this.cache.loadedSources().delete(id);
   }
 
   public fileStat(id: RequestId): FileStat | undefined {
@@ -450,15 +460,15 @@ export class ModuleGraph<
 
   /** The entrypoints were cleared: forget what was recorded for them. */
   public forgetEntrypoints(): void {
-    this.loadedSources.clear();
-    this.publishedEntrypoints.clear();
+    this.cache.loadedSources().clear();
+    this.cache.publishedEntrypoints().clear();
     this.keptNodeEdges.clear();
     this.contentHashes.clearPendingSynchronizations();
   }
 
   /** Recovery: forget fingerprints, generations and invalidations. */
   public resetForRecovery(): void {
-    this.loadedSources.clear();
+    this.cache.loadedSources().clear();
     this.contentHashes.clear();
     this.fileStats.clear();
     this.invalidations.clear();
@@ -478,9 +488,10 @@ export class ModuleGraph<
     migrate(this.facetRecords.barrelManifests);
     migrate(this.keptNodeEdges);
     migrate(this.facetRecords.exports);
-    const published = [...this.publishedEntrypoints];
-    this.publishedEntrypoints.clear();
-    published.forEach((key) => this.publishedEntrypoints.add(remap(key)));
+    const publishedEntrypoints = this.cache.publishedEntrypoints();
+    const published = [...publishedEntrypoints];
+    publishedEntrypoints.clear();
+    published.forEach((key) => publishedEntrypoints.add(remap(key)));
   }
 
   private changedAfter(id: RequestId, generation: number): boolean {
@@ -500,7 +511,7 @@ export class ModuleGraph<
         const key = toCacheKey(id, salt);
         const nodeEdges = [
           ...recordedFacetKinds.map((kind) =>
-            this.facets[kind].has(key)
+            this.cache.facets()[kind].has(key)
               ? this.facetRecords[kind].get(key)?.edges
               : undefined
           ),
@@ -523,7 +534,7 @@ export class ModuleGraph<
    * edges alone when it is gone.
    */
   private entrypointEdgesOf(key: CacheKey): FacetEdges | undefined {
-    const entrypoint = this.facets.entrypoints.get(key);
+    const entrypoint = this.cache.facets().entrypoints.get(key);
     const kept = this.keptNodeEdges.get(key);
     if (!kept) return entrypoint && getEntrypointEdges(entrypoint);
     if (!entrypoint) return getEntrypointEdges(kept);
@@ -542,7 +553,7 @@ export class ModuleGraph<
     kind: FacetKind
   ): FacetRecord | undefined {
     if (kind !== 'entrypoints') return this.facetRecords[kind].get(key);
-    const entrypoint = this.facets.entrypoints.get(key);
+    const entrypoint = this.cache.facets().entrypoints.get(key);
     const generation =
       entrypoint === undefined
         ? undefined
@@ -556,7 +567,7 @@ export class ModuleGraph<
   private getNodesOfFile(path: DiskPath, salt: string | null): RequestId[] {
     const nodes = new Set<RequestId>();
     facetKinds.forEach((kind) => {
-      this.facets[kind].forEach((_value, key) => {
+      this.cache.facets()[kind].forEach((_value, key) => {
         const id = fromCacheKey(key, salt);
         if (id !== undefined && toDiskPath(id) === path) nodes.add(id);
       });
