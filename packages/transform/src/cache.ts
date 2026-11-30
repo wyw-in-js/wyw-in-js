@@ -8,11 +8,12 @@ import {
   type IBaseCachedEntrypoint,
   isEntrypointGraphIncomplete,
 } from './cache/cacheTypes';
-import {
+import type {
   FileScopedStore,
-  type FileScopedStoreToken,
+  FileScopedStoreToken,
 } from './cache/fileScopedStore';
 import { type CacheFileSystem, nodeFileSystem } from './cache/fileSystem';
+import { ModuleGraph } from './cache/moduleGraph';
 import type { BarrelManifestCacheEntry } from './transform/barrelManifest.types';
 import type { Entrypoint } from './transform/Entrypoint';
 import type { IEvaluatedEntrypoint } from './transform/EvaluatedEntrypoint';
@@ -58,10 +59,8 @@ export class TransformCacheCollection<
   /** @internal */
   public readonly fileSystem: CacheFileSystem;
 
-  private readonly fileScopedStores = new Map<
-    FileScopedStoreToken<unknown>,
-    FileScopedStore<unknown>
-  >();
+  /** @internal */
+  protected readonly graph: ModuleGraph<TEntrypoint>;
 
   constructor(caches: Partial<ICaches<TEntrypoint>> = {}) {
     super(caches.epochOwner);
@@ -69,10 +68,15 @@ export class TransformCacheCollection<
       caches.fileSystem ?? caches.epochOwner?.fileSystem ?? nodeFileSystem;
     this.barrelManifests = caches.barrelManifests || new Map();
     this.entrypoints = caches.entrypoints || new Map();
+    this.exports = caches.exports || new Map();
+    this.graph = new ModuleGraph(this.fileSystem, {
+      barrelManifests: this.barrelManifests,
+      entrypoints: this.entrypoints,
+      exports: this.exports,
+    });
     this.entrypoints.forEach((_value, key) =>
       this.publishedEntrypoints.add(key)
     );
-    this.exports = caches.exports || new Map();
   }
 
   /**
@@ -82,18 +86,7 @@ export class TransformCacheCollection<
   public fileScopedStore<TValue>(
     token: FileScopedStoreToken<TValue>
   ): FileScopedStore<TValue> {
-    let store = this.fileScopedStores.get(token);
-    if (!store) {
-      store = new FileScopedStore();
-      this.fileScopedStores.set(token, store);
-    }
-
-    return store as FileScopedStore<TValue>;
-  }
-
-  public invalidateForFile(filename: string): void {
-    super.invalidateForFile(filename);
-    this.fileScopedStores.forEach((store) => store.forgetFile(filename));
+    return this.graph.staticFactsOf(token);
   }
 
   protected clearAllCachesForRecovery(): void {
