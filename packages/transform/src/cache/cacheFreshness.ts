@@ -216,19 +216,35 @@ export abstract class CacheFreshness<
     }
   }
 
+  /**
+   * Evicts the entries of every request of the file of `filename`, with or
+   * without a `?query` or a `#hash`. Each request keeps its own cursor.
+   */
   public invalidateForFile(filename: string): void {
-    this.graph.fileChanged(toDiskPath(filename), 'explicit', this.getKeySalt());
-    this.evictFile(toRequestId(filename));
+    const id = toRequestId(filename);
+    const requests = this.graph.fileChanged(
+      toDiskPath(filename),
+      'explicit',
+      this.getKeySalt()
+    );
+    new Set([id, ...requests]).forEach((request) => {
+      this.evictEntries(request);
+    });
+    this.markInvalidated(id);
   }
 
   private evictFile(filename: RequestId): void {
+    this.evictEntries(filename);
+    this.markInvalidated(filename);
+  }
+
+  private evictEntries(filename: RequestId): void {
     this.graph.deletePendingSynchronization(filename);
     (['barrelManifests', 'entrypoints', 'exports'] as const).forEach(
       (cacheName) => {
         this.invalidateCache(cacheName, filename);
       }
     );
-    this.markInvalidated(filename);
   }
 
   private invalidateChangedFile(filename: RequestId): void {
