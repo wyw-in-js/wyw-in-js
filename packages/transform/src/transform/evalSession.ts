@@ -46,9 +46,9 @@ const getResolverId = (fn: unknown) => {
 /**
  * A JSON value of an option for the eval cache key. Strings, finite numbers,
  * booleans and null stay as they are; any other value is an array that starts
- * with its kind, so two different values never meet. A function is its source
- * text, so that equal options created anew give the same key; a native or a
- * bound function, whose text does not tell it apart, is its id. Never throws.
+ * with its kind. A function is its source text, so that equal options created
+ * anew give the same key; a native or a bound function, whose text does not
+ * tell it apart, is its id. Never throws.
  */
 const encodeOptionValue = (
   value: unknown,
