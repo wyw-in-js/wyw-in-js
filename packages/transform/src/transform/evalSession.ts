@@ -39,6 +39,62 @@ const getResolverId = (fn: unknown) => {
   return resolverId;
 };
 
+/**
+ * A JSON value of an option for the eval cache key. A function is its source
+ * text, so that equal options created anew give the same key; a native or a
+ * bound function, whose text does not tell it apart, is its id. Never throws.
+ */
+const encodeOptionValue = (
+  value: unknown,
+  getFunctionId: (fn: unknown) => unknown,
+  ancestors: readonly object[] = []
+): unknown => {
+  try {
+    switch (typeof value) {
+      case 'function': {
+        const text = Function.prototype.toString.call(value);
+        return {
+          function: text.includes('[native code]')
+            ? getFunctionId(value)
+            : text,
+        };
+      }
+      case 'bigint':
+        return { bigint: value.toString() };
+      case 'symbol':
+        return { symbol: String(value) };
+      case 'undefined':
+        return { undefined: true };
+      case 'object': {
+        if (value === null) return null;
+        if (value instanceof RegExp) return { regexp: String(value) };
+        if (ancestors.includes(value)) {
+          return { cycle: ancestors.indexOf(value) };
+        }
+        const nextPath = [...ancestors, value];
+        if (Array.isArray(value)) {
+          return value.map((item) =>
+            encodeOptionValue(item, getFunctionId, nextPath)
+          );
+        }
+        const record = value as Record<string, unknown>;
+        return Object.fromEntries(
+          Object.keys(record)
+            .sort()
+            .map((key) => [
+              key,
+              encodeOptionValue(record[key], getFunctionId, nextPath),
+            ])
+        );
+      }
+      default:
+        return value;
+    }
+  } catch {
+    return { unreadable: true };
+  }
+};
+
 export const getEvalCacheKey = (
   pluginOptions: StrictOptions,
   asyncResolveKey: string | undefined,
@@ -71,6 +127,16 @@ export const getEvalCacheKey = (
     extensions: pluginOptions.extensions,
     features: pluginOptions.features,
     root: root ? path.resolve(root) : null,
+    tagResolver: encodeOptionValue(
+      pluginOptions.tagResolver,
+      getOptionFunctionId
+    ),
+    // Not a typed option, yet the options loader keeps it for callers.
+    babelOptions: encodeOptionValue(
+      (pluginOptions as { babelOptions?: unknown }).babelOptions,
+      getOptionFunctionId
+    ),
+    rules: encodeOptionValue(pluginOptions.rules, getOptionFunctionId),
   });
 
   return createHash('sha256').update(payload).digest('hex');

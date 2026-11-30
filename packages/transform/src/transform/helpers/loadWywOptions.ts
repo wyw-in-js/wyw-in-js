@@ -8,6 +8,7 @@ import { cosmiconfigSync } from 'cosmiconfig';
 import { mergeOxcResolverAlias } from '@wyw-in-js/shared';
 import type {
   EvalOptionsV2,
+  EvalRule,
   FeatureFlags,
   ImportLoaders,
   NativeResolverAlias,
@@ -204,6 +205,27 @@ export type PartialOptions = Partial<Omit<PluginOptions, 'features'>> & {
 const cache = new WeakMap<Partial<PartialOptions>, StrictOptions>();
 const defaultOverrides = {};
 const nodeModulesRegExp = /[\\/]node_modules[\\/]/;
+// The default rules are module constants, so that equal options give the
+// same eval cache key.
+const shakerRule: EvalRule = { action: shaker };
+// The old `ignore` option is used as a default value for `ignore` rule.
+const ignoreNodeModulesRule: EvalRule = {
+  test: nodeModulesRegExp,
+  action: 'ignore',
+};
+const isEsModuleInNodeModules = (filename: string, code: string): boolean => {
+  if (!nodeModulesRegExp.test(filename)) {
+    return false;
+  }
+
+  // If a file contains `export` or `import` keywords, we assume it's an ES-module
+  return /(?:^|\*\/|;|})\s*(?:export|import)[\s{]/m.test(code);
+};
+// Do not ignore ES-modules
+const shakeEsModulesInNodeModulesRule: EvalRule = {
+  test: isEsModuleInNodeModules,
+  action: shaker,
+};
 const evalResolverModes = new Set(['bundler', 'hybrid', 'native', 'custom']);
 const evalStrategies = new Set(['execute', 'hybrid', 'static']);
 const evalRuntimes = new Set(['nodejs']);
@@ -551,27 +573,13 @@ function buildWywOptions(
     evalConsole: 'pipe',
     extensions: ['.cjs', '.cts', '.js', '.jsx', '.mjs', '.mts', '.ts', '.tsx'],
     outputMetadata: false,
+    // A new array for every build of the options; its rules are shared.
     rules: rules ?? [
-      {
-        action: shaker,
-      },
-      {
-        // The old `ignore` option is used as a default value for `ignore` rule.
-        test: ignore ?? nodeModulesRegExp,
-        action: 'ignore',
-      },
-      {
-        // Do not ignore ES-modules
-        test: (filename, code) => {
-          if (!nodeModulesRegExp.test(filename)) {
-            return false;
-          }
-
-          // If a file contains `export` or `import` keywords, we assume it's an ES-module
-          return /(?:^|\*\/|;|})\s*(?:export|import)[\s{]/m.test(code);
-        },
-        action: shaker,
-      },
+      shakerRule,
+      ignore === undefined || ignore === null
+        ? ignoreNodeModulesRule
+        : { test: ignore, action: 'ignore' },
+      shakeEsModulesInNodeModulesRule,
     ],
     highPriorityPlugins: ['module-resolver'],
     ...definedConfig,
