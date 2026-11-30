@@ -38,9 +38,10 @@ import {
   type DiskPath,
   type RequestId,
 } from './cacheKey';
-import type {
-  EntrypointDependencySnapshot,
-  IBaseCachedEntrypoint,
+import {
+  isEntrypointGraphIncomplete,
+  type EntrypointDependencySnapshot,
+  type IBaseCachedEntrypoint,
 } from './cacheTypes';
 import { ContentHashes } from './contentHashes';
 import { hashDiskContent } from './diskContent';
@@ -497,14 +498,16 @@ export class ModuleGraph<
       if (edge === 'output' && !visited.has(id)) {
         visited.add(id);
         const key = toCacheKey(id, salt);
-        for (const kind of facetKinds) {
-          const record = this.facets[kind].has(key)
-            ? this.getFacetRecord(key, kind)
-            : undefined;
-          if (
-            record &&
-            this.dependsOnChange(salt, record.edges, generation, visited)
-          ) {
+        const nodeEdges = [
+          ...recordedFacetKinds.map((kind) =>
+            this.facets[kind].has(key)
+              ? this.facetRecords[kind].get(key)?.edges
+              : undefined
+          ),
+          this.entrypointEdgesOf(key),
+        ];
+        for (const next of nodeEdges) {
+          if (next && this.dependsOnChange(salt, next, generation, visited)) {
             return true;
           }
         }
@@ -514,17 +517,40 @@ export class ModuleGraph<
     return false;
   }
 
+  /**
+   * The edges of the entrypoint of `key`: those of its publication, joined
+   * with the kept edges while that publication is unfinished, or the kept
+   * edges alone when it is gone.
+   */
+  private entrypointEdgesOf(key: CacheKey): FacetEdges | undefined {
+    const entrypoint = this.facets.entrypoints.get(key);
+    const kept = this.keptNodeEdges.get(key);
+    if (!kept) return entrypoint && getEntrypointEdges(entrypoint);
+    if (!entrypoint) return getEntrypointEdges(kept);
+    if (!isEntrypointGraphIncomplete(entrypoint)) {
+      return getEntrypointEdges(entrypoint);
+    }
+    const edges = new Map(getEntrypointEdges(kept));
+    getEntrypointEdges(entrypoint).forEach((edge, id) => {
+      if (edge === 'output' || !edges.has(id)) edges.set(id, edge);
+    });
+    return edges;
+  }
+
   private getFacetRecord(
     key: CacheKey,
     kind: FacetKind
   ): FacetRecord | undefined {
     if (kind !== 'entrypoints') return this.facetRecords[kind].get(key);
     const entrypoint = this.facets.entrypoints.get(key);
-    if (entrypoint === undefined) return undefined;
-    const generation = this.publicationGenerations.get(entrypoint);
-    return generation === undefined
+    const generation =
+      entrypoint === undefined
+        ? undefined
+        : this.publicationGenerations.get(entrypoint);
+    const edges = this.entrypointEdgesOf(key);
+    return generation === undefined || edges === undefined
       ? undefined
-      : { edges: getEntrypointEdges(entrypoint), generation };
+      : { edges, generation };
   }
 
   private getNodesOfFile(path: DiskPath, salt: string | null): RequestId[] {

@@ -1,5 +1,8 @@
 import { toCacheKey, toDiskPath, toRequestId } from '../cache/cacheKey';
-import type { IBaseCachedEntrypoint } from '../cache/cacheTypes';
+import {
+  createDependencySnapshot,
+  type IBaseCachedEntrypoint,
+} from '../cache/cacheTypes';
 import { defineFileScopedStore } from '../cache/fileScopedStore';
 import {
   type EdgeKind,
@@ -140,6 +143,47 @@ describe('ModuleGraph', () => {
     expect(current()).toBe(true);
     change(A);
     expect(current()).toBe(false);
+  });
+
+  describe('follows the kept edges of an entrypoint through an output edge', () => {
+    const replacements: [
+      title: string,
+      replacement: IBaseCachedEntrypoint | undefined,
+      expected: boolean,
+    ][] = [
+      ['evicted', undefined, false],
+      [
+        'replaced by an unfinished one',
+        { dependencies: new Map(), isProcessing: true },
+        false,
+      ],
+      ['replaced by a finished one', { dependencies: new Map() }, true],
+    ];
+
+    replacements.forEach(([title, replacement, expected]) => {
+      it(`when it was ${title}`, () => {
+        const { change, facets, graph, isCurrent, recordExports } =
+          createGraph();
+        const key = toCacheKey(B, null);
+        const published: IBaseCachedEntrypoint = {
+          dependencies: new Map([['./c', { resolved: C }]]),
+        };
+        facets.entrypoints.set(key, published);
+        graph.recordPublication(key, published);
+        recordExports(A, { [B]: 'output' });
+
+        graph.recordNodeEdges(key, createDependencySnapshot(published, 0));
+        if (replacement) {
+          facets.entrypoints.set(key, replacement);
+          graph.recordPublication(key, replacement);
+        } else {
+          facets.entrypoints.delete(key);
+        }
+        change(C);
+
+        expect(isCurrent(A)).toBe(expected);
+      });
+    });
   });
 
   it('marks an explicit invalidation without a new generation and returns every node of the file under the salt', () => {
