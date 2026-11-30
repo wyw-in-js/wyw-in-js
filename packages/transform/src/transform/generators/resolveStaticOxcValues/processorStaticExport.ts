@@ -43,6 +43,7 @@ import {
 import { bindStaticResolvedValue } from './staticExpression';
 import type {
   OpaqueRuntimeImportProof,
+  StaticExportMemo,
   StaticExportResolverContext,
   StaticExportResult,
 } from './types';
@@ -92,7 +93,7 @@ function* resolvePreevalStaticValueCandidates(
   filename: string,
   preevalResult: StaticMetadataPreevalResult,
   stack: Set<string>,
-  memo: Map<string, StaticExportResult | null>,
+  memo: StaticExportMemo,
   resolvers: StaticExportResolverContext,
   opaqueRuntimeBaseHelpers: ReadonlySet<string> = new Set()
 ): SyncScenarioFor<StaticCandidateResolution> {
@@ -245,7 +246,7 @@ export function* resolveProcessorStaticExport(
   program: Program,
   exportedName: string,
   stack: Set<string>,
-  memo: Map<string, StaticExportResult | null>,
+  memo: StaticExportMemo,
   resolvers: StaticExportResolverContext
 ): SyncScenarioFor<StaticExportResult | null> {
   const root = action.services.options.root ?? process.cwd();

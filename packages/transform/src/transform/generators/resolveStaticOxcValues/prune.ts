@@ -4,8 +4,9 @@ import type { ImportDeclaration, Node, Program } from 'oxc-parser';
 
 import { getOxcNodeChildren } from '../../../utils/oxc/ast';
 import { applyOxcEdits, type OxcEdit } from '../../../utils/oxc/fileEdits';
+import { getOxcExportTable } from '../../../utils/oxcExportTable';
 import { parseProgram } from './environment';
-import { collectImportBindings, unwrapExpression } from './staticExpression';
+import { unwrapExpression } from './staticExpression';
 import {
   findWYWMetaExtendsExpression,
   staticWYWMetaExtendsReplacementCode,
@@ -141,7 +142,11 @@ export const removeStaticHelperDeclarations = (
   const program = parseProgram(code, filename);
   const removableNames = removableStaticHelperNames(program, staticValueNames);
   const importLocals = new Set<string>();
-  collectImportBindings(program).forEach((_, local) => importLocals.add(local));
+  getOxcExportTable(program).imports.forEach((binding, local) => {
+    if (binding.imported !== '*') {
+      importLocals.add(local);
+    }
+  });
   const removedImportLocals = new Set<string>();
   const ranges: Range[] = [];
   const replacements: OxcEdit[] = [];

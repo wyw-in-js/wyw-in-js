@@ -8,10 +8,10 @@ import type {
 } from 'oxc-parser';
 
 import {
-  collectImportBindings,
-  isSafeLiteral,
-  unwrapExpression,
-} from './staticExpression';
+  getOxcExportTable,
+  getOxcNamedImport,
+} from '../../../utils/oxcExportTable';
+import { isSafeLiteral, unwrapExpression } from './staticExpression';
 import type { AnyNode } from './types';
 
 export const collectLocalConstExpressions = (
@@ -134,7 +134,7 @@ export const findTopLevelConstExpression = (
 };
 
 export const hasTopLevelBinding = (program: Program, name: string): boolean => {
-  if (collectImportBindings(program).has(name)) {
+  if (getOxcNamedImport(getOxcExportTable(program), name)) {
     return true;
   }
 
