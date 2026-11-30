@@ -28,6 +28,31 @@ describe('deprecated unknown-graph recovery with a token of another cache', () =
   ][] = [
     ['a plain object', () => ({})],
     [
+      'an object whose getter and traps must not run',
+      () =>
+        new Proxy(
+          {
+            get tokens(): never {
+              throw new Error('a getter of the caller ran');
+            },
+          },
+          {
+            get: () => {
+              throw new Error('a get trap of the caller ran');
+            },
+            has: () => {
+              throw new Error('a has trap of the caller ran');
+            },
+            getOwnPropertyDescriptor: () => {
+              throw new Error('a descriptor trap of the caller ran');
+            },
+            getPrototypeOf: () => {
+              throw new Error('a prototype trap of the caller ran');
+            },
+          }
+        ),
+    ],
+    [
       'a token minted by the owner',
       (owner) => owner.createGraphTraversalToken(),
     ],

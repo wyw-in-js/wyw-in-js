@@ -16,9 +16,8 @@ import { CacheFreshness, type PendingUnknownGraph } from './cacheFreshness';
 import { toCacheKey, toRequestId, type RequestId } from './cacheKey';
 import type { IBaseCachedEntrypoint } from './cacheTypes';
 import {
-  findTraversalTokenState,
+  getTraversalTokenStates,
   type GraphTraversalTokenState,
-  isMintedTraversalToken,
   TraversalTokens,
 } from './traversalTokens';
 
@@ -50,7 +49,7 @@ const graphTraversalTokenStates = new WeakMap<
 >();
 
 const getTraversalTokenState = (token: object) =>
-  findTraversalTokenState(token, graphTraversalTokenStates);
+  getTraversalTokenStates(token, graphTraversalTokenStates).get(token);
 
 export abstract class CacheLifecycle<
   TEntrypoint extends IBaseCachedEntrypoint,
@@ -620,17 +619,15 @@ export abstract class CacheLifecycle<
     recoveryToken: object
   ): void {
     const id = toRequestId(filename);
-    const state: GraphTraversalTokenState = {
-      kind: 'legacy',
-      owner: this.epochOwnerCache,
-      version: this.getLifecycleVersion(),
-      visited: new Set([id]),
-    };
-    if (isMintedTraversalToken(recoveryToken)) {
-      recoveryToken.tokens.set(recoveryToken, state);
-    } else {
-      graphTraversalTokenStates.set(recoveryToken, state);
-    }
+    getTraversalTokenStates(recoveryToken, graphTraversalTokenStates).set(
+      recoveryToken,
+      {
+        kind: 'legacy',
+        owner: this.epochOwnerCache,
+        version: this.getLifecycleVersion(),
+        visited: new Set([id]),
+      }
+    );
     const lifecycle = this.epochOwner as unknown as CacheLifecycle<TEntrypoint>;
     lifecycle.legacyPendingUnknownGraphs.set(id, {
       dependencies: new Set(unknownDependencies),
