@@ -1,7 +1,4 @@
-import fs from 'node:fs';
-
-import { stripQueryAndHash } from '@wyw-in-js/shared';
-
+import { toDiskPath } from '../cache/cacheKey';
 import type { Services } from '../transform/types';
 
 import { collectOxcExportsAndImports } from './collectOxcExportsAndImports';
@@ -27,11 +24,11 @@ export const hasCachedWywPrevalExport = (
     return knownExports.includes('__wywPreval') || knownExports.includes('*');
   }
 
-  const filename = stripQueryAndHash(resolved);
+  const filename = toDiskPath(resolved);
   const code =
     cached?.initialCode ??
     cached?.loadedAndParsed?.code ??
-    fs.readFileSync(filename, 'utf-8');
+    services.cache.fileSystem.readFile(filename);
 
   let analyzed: ReturnType<typeof collectOxcExportsAndImports>;
   try {

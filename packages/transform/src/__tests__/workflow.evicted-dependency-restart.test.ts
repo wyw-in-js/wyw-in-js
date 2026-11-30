@@ -1,7 +1,3 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-
 import * as babel from '@babel/core';
 import dedent from 'dedent';
 
@@ -13,6 +9,7 @@ import { Entrypoint } from '../transform/Entrypoint';
 import type { LoadAndParseFn } from '../transform/Entrypoint.types';
 import type { Services } from '../transform/types';
 import { EventEmitter } from '../utils/EventEmitter';
+import { MemoryFileSystem } from './__utils__/memoryFileSystem';
 
 const pluginOptions: StrictOptions = {
   babelOptions: {
@@ -83,102 +80,92 @@ const createServices = (
 //     dependency of every affected module, changed or not)
 describe('evicted-but-unchanged dependency no longer defeats entrypoint caching', () => {
   it('reuses the parent entrypoint across repeated requests, even after its dependency is evicted, as long as the dependency is unchanged', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wyw-evicted-dep-'));
-    const parentFile = path.join(root, 'parent.ts');
-    const depFile = path.join(root, 'dep.ts');
+    const parentFile = '/project/parent.ts';
+    const depFile = '/project/dep.ts';
+    const depSource = dedent`export const val = 'stable';`;
+    const fileSystem = new MemoryFileSystem({
+      [depFile]: depSource,
+      [parentFile]: dedent`
+        import { val } from './dep';
+        export const result = val;
+      `,
+    });
 
-    try {
-      fs.writeFileSync(depFile, dedent`export const val = 'stable';`);
-      fs.writeFileSync(
-        parentFile,
-        dedent`
-          import { val } from './dep';
-          export const result = val;
-        `
-      );
+    const cache = new TransformCacheCollection({ fileSystem });
 
-      const cache = new TransformCacheCollection();
+    const depServices = createServices(cache, depFile);
+    const depCode = fileSystem.readFile(depFile);
+    const depEntrypoint = Entrypoint.createRoot(
+      depServices,
+      depFile,
+      ['val'],
+      depCode
+    );
+    // The real workflow evicts a plain dependency only after its transform
+    // completed. That completion is what makes its dependency graph safe to
+    // retain; a merely-created entrypoint is intentionally still unknown.
+    depEntrypoint.setTransformResult({ code: depCode, metadata: null });
 
-      const depServices = createServices(cache, depFile);
-      const depCode = fs.readFileSync(depFile, 'utf-8');
-      const depEntrypoint = Entrypoint.createRoot(
-        depServices,
-        depFile,
-        ['val'],
-        depCode
-      );
-      // The real workflow evicts a plain dependency only after its transform
-      // completed. That completion is what makes its dependency graph safe to
-      // retain; a merely-created entrypoint is intentionally still unknown.
-      depEntrypoint.setTransformResult({ code: depCode, metadata: null });
+    // Record the dependency's `fs` content hash + mtime, exactly as
+    // `processImports.ts`'s cached-dependency reuse check
+    // (`cache.checkFreshness`) does for every dependency on every pass.
+    // This is what makes the later eviction land in the mtime-gated branch
+    // of `didDependencyChange` (`cache.ts:426-505`) that contains the bug.
+    cache.checkFreshness(depFile, depFile);
 
-      // Record the dependency's `fs` content hash + mtime, exactly as
-      // `processImports.ts`'s cached-dependency reuse check
-      // (`cache.checkFreshness`) does for every dependency on every pass.
-      // This is what makes the later eviction land in the mtime-gated branch
-      // of `didDependencyChange` (`cache.ts:426-505`) that contains the bug.
-      cache.checkFreshness(depFile, depFile);
+    const parentServices = createServices(cache, parentFile);
+    const parentCode = fileSystem.readFile(parentFile);
+    const firstEntrypoint = Entrypoint.createRoot(
+      parentServices,
+      parentFile,
+      ['result'],
+      parentCode
+    );
+    firstEntrypoint.addDependency({
+      only: ['val'],
+      resolved: depFile,
+      source: './dep',
+    });
 
-      const parentServices = createServices(cache, parentFile);
-      const parentCode = fs.readFileSync(parentFile, 'utf-8');
-      const firstEntrypoint = Entrypoint.createRoot(
+    // Simulate the eviction both real call sites perform: drop the
+    // dependency's *entrypoint* only. Its recorded content hash and mtime
+    // (set by `Entrypoint.createRoot` above) are untouched, and the file
+    // on disk is never written to again in this test.
+    cache.invalidateForFile(depFile);
+
+    fileSystem.clearLog();
+    const depReadCountBefore = () =>
+      fileSystem.reads.filter((p) => p === depFile).length;
+
+    const generations: number[] = [firstEntrypoint.generation];
+
+    // Repeatedly re-request the parent, exactly as a watch-mode rebuild or
+    // a superseding create-during-processing retry would. Before the fix,
+    // this never converged: each call saw `changed === true` from the
+    // permanently-"changed" dependency and manufactured a brand new
+    // superseding entrypoint, forever, though nothing changed on disk.
+    for (let i = 0; i < 10; i += 1) {
+      const next = Entrypoint.createRoot(
         parentServices,
         parentFile,
         ['result'],
         parentCode
       );
-      firstEntrypoint.addDependency({
-        only: ['val'],
-        resolved: depFile,
-        source: './dep',
-      });
-
-      // Simulate the eviction both real call sites perform: drop the
-      // dependency's *entrypoint* only. Its recorded content hash and mtime
-      // (set by `Entrypoint.createRoot` above) are untouched, and the file
-      // on disk is never written to again in this test.
-      cache.invalidateForFile(depFile);
-
-      const readFileSpy = jest.spyOn(fs, 'readFileSync');
-      const depReadCountBefore = () =>
-        readFileSpy.mock.calls.filter(([p]) => p === depFile).length;
-
-      const generations: number[] = [firstEntrypoint.generation];
-
-      // Repeatedly re-request the parent, exactly as a watch-mode rebuild or
-      // a superseding create-during-processing retry would. Before the fix,
-      // this never converged: each call saw `changed === true` from the
-      // permanently-"changed" dependency and manufactured a brand new
-      // superseding entrypoint, forever, though nothing changed on disk.
-      for (let i = 0; i < 10; i += 1) {
-        const next = Entrypoint.createRoot(
-          parentServices,
-          parentFile,
-          ['result'],
-          parentCode
-        );
-        generations.push(next.generation);
-      }
-
-      // Converges: the dependency's absence is recognized as stale cache
-      // state rather than a real change, so the same entrypoint (and
-      // generation) is reused across every one of these ten re-requests.
-      for (let i = 1; i < generations.length; i += 1) {
-        expect(generations[i]).toBe(generations[0]);
-      }
-
-      // The fix trades an unbounded number of full parent re-synthesis passes
-      // for, at most, one cheap content-hash read of the dependency per check
-      // (`didFileContentHashChange`) -- and the dependency's content on disk
-      // never actually changed across any of them.
-      expect(depReadCountBefore()).toBeLessThanOrEqual(generations.length);
-      expect(fs.readFileSync(depFile, 'utf-8')).toBe(
-        dedent`export const val = 'stable';`
-      );
-
-      readFileSpy.mockRestore();
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      generations.push(next.generation);
     }
+
+    // Converges: the dependency's absence is recognized as stale cache
+    // state rather than a real change, so the same entrypoint (and
+    // generation) is reused across every one of these ten re-requests.
+    for (let i = 1; i < generations.length; i += 1) {
+      expect(generations[i]).toBe(generations[0]);
+    }
+
+    // The fix trades an unbounded number of full parent re-synthesis passes
+    // for, at most, one cheap content-hash read of the dependency per check
+    // (`didFileContentHashChange`) -- and the dependency's content on disk
+    // never actually changed across any of them.
+    expect(depReadCountBefore()).toBeLessThanOrEqual(generations.length);
+    expect(fileSystem.readFile(depFile)).toBe(depSource);
   });
 });

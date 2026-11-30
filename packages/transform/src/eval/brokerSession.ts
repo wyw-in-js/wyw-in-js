@@ -448,7 +448,9 @@ export const formatLoaderResult = (code: string, loader?: string | null) => {
 export const createDetachedServices = (
   services: EpochServices
 ): EpochServices => {
-  const cache = new TransformCacheCollection();
+  const cache = new TransformCacheCollection({
+    fileSystem: services.cache.fileSystem,
+  });
   return {
     ...services,
     asyncResolve: undefined,

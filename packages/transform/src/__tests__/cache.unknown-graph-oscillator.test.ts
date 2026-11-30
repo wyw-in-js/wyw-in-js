@@ -1,7 +1,6 @@
-import fs from 'node:fs';
-
 import { TransformCacheCollection } from '../cache';
 import type { IEntrypointDependency } from '../transform/Entrypoint.types';
+import { MemoryFileSystem } from './__utils__/memoryFileSystem';
 
 type MockEntrypoint = {
   dependencies: Map<string, Pick<IEntrypointDependency, 'resolved'>>;
@@ -18,9 +17,6 @@ type MockEntrypoint = {
   transformed?: boolean;
 };
 
-const mockedReadFileSync = jest.spyOn(fs, 'readFileSync');
-const mockedStatSync = jest.spyOn(fs, 'statSync');
-
 // An evicted processing entrypoint has no trustworthy mutable dependency map.
 // Until a complete graph is restored, cache checks must remain conservative:
 // treating the file's own hash as sufficient can hide a changed transitive
@@ -32,11 +28,11 @@ describe('TransformCacheCollection: unknown dependency graph', () => {
   const leafContent = 'export const token = "red";';
   const parentName = 'parent.js';
   const parentContent = 'import { token } from "./dep.js"; console.log(token);';
+  const changedLeaf = 'export const token = "blue";';
 
   let cache: TransformCacheCollection<MockEntrypoint>;
+  let fileSystem: MemoryFileSystem;
   let parentDependencies: MockEntrypoint['dependencies'];
-  let leafContentOnDisk: string;
-  let leafMtime: number;
 
   const reArmParent = (generation: number) => {
     cache.add('entrypoints', parentName, {
@@ -72,28 +68,14 @@ describe('TransformCacheCollection: unknown dependency graph', () => {
     );
   };
 
-  afterAll(() => {
-    mockedReadFileSync.mockRestore();
-    mockedStatSync.mockRestore();
-  });
-
   beforeEach(() => {
-    leafContentOnDisk = leafContent;
-    leafMtime = 200;
-    mockedStatSync.mockReset();
-    mockedStatSync.mockImplementation((path) => {
-      if (path === depName) return { mtimeMs: 123 } as fs.Stats;
-      if (path === leafName) return { mtimeMs: leafMtime } as fs.Stats;
-      throw new Error(`Unexpected statSync call: ${String(path)}`);
-    });
-    mockedReadFileSync.mockReset();
-    mockedReadFileSync.mockImplementation((path) => {
-      if (path === depName) return depContent;
-      if (path === leafName) return leafContentOnDisk;
-      throw new Error(`Unexpected readFileSync call: ${String(path)}`);
-    });
+    // Without a stat fingerprint, a forced check has to read the bytes.
+    fileSystem = new MemoryFileSystem(
+      { [depName]: depContent, [leafName]: leafContent },
+      { mtimeOnlyStats: true }
+    );
 
-    cache = new TransformCacheCollection<MockEntrypoint>();
+    cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
     parentDependencies = new Map([['./dep.js', { resolved: depName }]]);
     reArmParent(1);
 
@@ -151,12 +133,12 @@ describe('TransformCacheCollection: unknown dependency graph', () => {
     restoreDepGraph();
     expect(cache.invalidateIfChanged(parentName, parentContent)).toBe(false);
 
-    leafContentOnDisk = 'export const token = "blue";';
-    leafMtime += 1;
+    fileSystem.write(leafName, changedLeaf);
+    fileSystem.clearLog();
     reArmParent(2);
 
     expect(cache.invalidateIfChanged(parentName, parentContent)).toBe(true);
-    expect(mockedReadFileSync).toHaveBeenCalledWith(leafName, 'utf8');
+    expect(fileSystem.reads).toContain(leafName);
   });
 
   it('retains forced content checks in a complete dependency snapshot', () => {
@@ -181,10 +163,11 @@ describe('TransformCacheCollection: unknown dependency graph', () => {
 
     // Keep the mtime unchanged: the retained marker must force a content hash
     // check for dependencies whose bytes affect generated output.
-    leafContentOnDisk = 'export const token = "blue";';
+    fileSystem.write(leafName, changedLeaf, { mtimeNs: 'preserve' });
+    fileSystem.clearLog();
 
     expect(cache.invalidateIfChanged(parentName, parentContent)).toBe(true);
-    expect(mockedReadFileSync).toHaveBeenCalledWith(leafName, 'utf8');
+    expect(fileSystem.reads).toContain(leafName);
   });
 
   it('does not reuse a normal memo result for a forced content check', () => {
@@ -193,21 +176,10 @@ describe('TransformCacheCollection: unknown dependency graph', () => {
     const forcedName = 'forced.js';
     const forcedContent = 'export { token } from "./leaf.js";';
 
-    mockedStatSync.mockImplementation((path) => {
-      if (path === ordinaryName || path === forcedName) {
-        return { mtimeMs: 300 } as fs.Stats;
-      }
-      if (path === leafName) return { mtimeMs: leafMtime } as fs.Stats;
-      throw new Error(`Unexpected statSync call: ${String(path)}`);
-    });
-    mockedReadFileSync.mockImplementation((path) => {
-      if (path === ordinaryName) return ordinaryContent;
-      if (path === forcedName) return forcedContent;
-      if (path === leafName) return leafContentOnDisk;
-      throw new Error(`Unexpected readFileSync call: ${String(path)}`);
-    });
+    fileSystem.write(ordinaryName, ordinaryContent);
+    fileSystem.write(forcedName, forcedContent);
 
-    cache = new TransformCacheCollection<MockEntrypoint>();
+    cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
     cache.invalidateIfChanged(leafName, leafContent, undefined, 'fs');
     cache.add('entrypoints', leafName, {
       name: leafName,
@@ -251,10 +223,11 @@ describe('TransformCacheCollection: unknown dependency graph', () => {
 
     // Both paths reach the same live leaf at the same mtime. The ordinary path
     // memoizes "unchanged" first; the forced path must still hash the bytes.
-    leafContentOnDisk = 'export const token = "blue";';
+    fileSystem.write(leafName, changedLeaf, { mtimeNs: 'preserve' });
+    fileSystem.clearLog();
 
     expect(cache.invalidateIfChanged(parentName, parentContent)).toBe(true);
-    expect(mockedReadFileSync).toHaveBeenCalledWith(leafName, 'utf8');
+    expect(fileSystem.reads).toContain(leafName);
   });
 
   it('uses the last complete graph while a replacement is still processing', () => {
@@ -268,8 +241,7 @@ describe('TransformCacheCollection: unknown dependency graph', () => {
       isProcessing: true,
     });
 
-    leafContentOnDisk = 'export const token = "blue";';
-    leafMtime += 1;
+    fileSystem.write(leafName, changedLeaf);
 
     expect(cache.invalidateIfChanged(parentName, parentContent)).toBe(true);
   });
@@ -285,8 +257,7 @@ describe('TransformCacheCollection: unknown dependency graph', () => {
       transformed: false,
     });
 
-    leafContentOnDisk = 'export const token = "blue";';
-    leafMtime += 1;
+    fileSystem.write(leafName, changedLeaf);
 
     expect(cache.invalidateIfChanged(parentName, parentContent)).toBe(true);
   });
@@ -313,8 +284,7 @@ describe('TransformCacheCollection: unknown dependency graph', () => {
 
     expect(cache.invalidateIfChanged(parentName, parentContent)).toBe(false);
 
-    leafContentOnDisk = 'export const token = "blue";';
-    leafMtime += 1;
+    fileSystem.write(leafName, changedLeaf);
     reArmParent(4);
     expect(cache.invalidateIfChanged(parentName, parentContent)).toBe(true);
   });
@@ -341,8 +311,7 @@ describe('TransformCacheCollection: unknown dependency graph', () => {
 
     expect(cache.invalidateIfChanged(parentName, parentContent)).toBe(false);
 
-    leafContentOnDisk = 'export const token = "blue";';
-    leafMtime += 1;
+    fileSystem.write(leafName, changedLeaf);
     reArmParent(4);
     expect(cache.invalidateIfChanged(parentName, parentContent)).toBe(true);
   });
@@ -379,7 +348,9 @@ describe('TransformCacheCollection: unknown dependency graph', () => {
   });
 
   it('rejects an epoch traversal token from another cache', () => {
-    const otherCache = new TransformCacheCollection<MockEntrypoint>();
+    const otherCache = new TransformCacheCollection<MockEntrypoint>({
+      fileSystem,
+    });
     const foreignToken = otherCache.createGraphTraversalToken(
       otherCache.getCurrentEpoch()
     );

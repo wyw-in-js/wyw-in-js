@@ -1,7 +1,6 @@
-import fs from 'node:fs';
-
 import { TransformCacheCollection } from '../cache';
 import type { IEntrypointDependency } from '../transform/Entrypoint.types';
+import { MemoryFileSystem } from './__utils__/memoryFileSystem';
 
 type MockEntrypoint = {
   dependencies: Map<string, Pick<IEntrypointDependency, 'resolved'>>;
@@ -19,9 +18,6 @@ type MockEntrypoint = {
   transformed?: boolean;
 };
 
-const mockedReadFileSync = jest.spyOn(fs, 'readFileSync');
-const mockedStatSync = jest.spyOn(fs, 'statSync');
-
 // Static preeval and side-effect provenance register the files they read as
 // invalidation dependencies through checkFreshness. Such a file is never loaded
 // as a module, so it can never gain an entrypoint or a dependency snapshot. The
@@ -37,10 +33,10 @@ describe('TransformCacheCollection: dependency that was never an entrypoint', ()
     'import { reset } from "./reset.js"; export const theme = { reset };';
   const resetName = 'reset.js';
   const resetContent = 'export const reset = "* { margin: 0 }";';
+  const changedReset = 'export const reset = "* { margin: 1px }";';
 
   let cache: TransformCacheCollection<MockEntrypoint>;
-  let resetContentOnDisk: string;
-  let resetMtime: number;
+  let fileSystem: MemoryFileSystem;
 
   const publishTheme = (generation: number) => {
     cache.add('entrypoints', themeName, {
@@ -68,28 +64,14 @@ describe('TransformCacheCollection: dependency that was never an entrypoint', ()
   const checkParent = () =>
     cache.invalidateIfChangedWithDetails(parentName, parentContent, 'loaded');
 
-  afterAll(() => {
-    mockedReadFileSync.mockRestore();
-    mockedStatSync.mockRestore();
-  });
-
   beforeEach(() => {
-    resetContentOnDisk = resetContent;
-    resetMtime = 200;
-    mockedStatSync.mockReset();
-    mockedStatSync.mockImplementation((path) => {
-      if (path === themeName) return { mtimeMs: 123 } as fs.Stats;
-      if (path === resetName) return { mtimeMs: resetMtime } as fs.Stats;
-      throw new Error(`Unexpected statSync call: ${String(path)}`);
-    });
-    mockedReadFileSync.mockReset();
-    mockedReadFileSync.mockImplementation((path) => {
-      if (path === themeName) return themeContent;
-      if (path === resetName) return resetContentOnDisk;
-      throw new Error(`Unexpected readFileSync call: ${String(path)}`);
-    });
+    // Without a stat fingerprint, a forced check has to read the bytes.
+    fileSystem = new MemoryFileSystem(
+      { [resetName]: resetContent, [themeName]: themeContent },
+      { mtimeOnlyStats: true }
+    );
 
-    cache = new TransformCacheCollection<MockEntrypoint>();
+    cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
 
     // reset.js is only ever seen through checkFreshness: it gets an mtime and
     // an fs content hash, but no entrypoint and no snapshot.
@@ -118,8 +100,7 @@ describe('TransformCacheCollection: dependency that was never an entrypoint', ()
   });
 
   it('still detects a content change of that file', () => {
-    resetContentOnDisk = 'export const reset = "* { margin: 1px }";';
-    resetMtime += 1;
+    fileSystem.write(resetName, changedReset);
 
     expect(checkParent()).toEqual({
       changed: true,
@@ -136,7 +117,7 @@ describe('TransformCacheCollection: dependency that was never an entrypoint', ()
     });
     expect(checkParent().changed).toBe(false);
     expect(cache.invalidateIfChanged(secondParent, parentContent)).toBe(false);
-    resetContentOnDisk = 'export const reset = "* { margin: 1px }";';
+    fileSystem.write(resetName, changedReset, { mtimeNs: 'preserve' });
     expect(checkParent().changed).toBe(true);
     if (replace) {
       cache.add('entrypoints', secondParent, {
@@ -150,10 +131,11 @@ describe('TransformCacheCollection: dependency that was never an entrypoint', ()
 
   it('still detects a content change behind an unchanged mtime', () => {
     // invalidateOnDependencyChange forces a hash check for this file.
-    resetContentOnDisk = 'export const reset = "* { margin: 1px }";';
+    fileSystem.write(resetName, changedReset, { mtimeNs: 'preserve' });
+    fileSystem.clearLog();
 
     expect(checkParent().changed).toBe(true);
-    expect(mockedReadFileSync).toHaveBeenCalledWith(resetName, 'utf8');
+    expect(fileSystem.reads).toContain(resetName);
   });
 
   it('treats a live analysis root that never started processing as known', () => {
@@ -175,7 +157,8 @@ describe('TransformCacheCollection: dependency that was never an entrypoint', ()
       unknownDependencyGraphs: new Set(),
     });
     // base.js was never checked: the analysis root is a leaf for theme.js.
-    expect(mockedStatSync).not.toHaveBeenCalledWith('base.js');
+    expect(fileSystem.stats).not.toContain('base.js');
+    expect(fileSystem.reads).not.toContain('base.js');
   });
 
   it('still detects a content change of a live analysis root', () => {
@@ -188,8 +171,7 @@ describe('TransformCacheCollection: dependency that was never an entrypoint', ()
       processingStarted: false,
       transformed: false,
     });
-    resetContentOnDisk = 'export const reset = "* { margin: 1px }";';
-    resetMtime += 1;
+    fileSystem.write(resetName, changedReset);
 
     expect(checkParent()).toEqual({
       changed: true,
@@ -217,7 +199,8 @@ describe('TransformCacheCollection: dependency that was never an entrypoint', ()
       changed: false,
       unknownDependencyGraphs: new Set(),
     });
-    expect(mockedStatSync).not.toHaveBeenCalledWith('base.js');
+    expect(fileSystem.stats).not.toContain('base.js');
+    expect(fileSystem.reads).not.toContain('base.js');
   });
 
   it('still detects a content change of a module that is still being processed', () => {
@@ -231,8 +214,7 @@ describe('TransformCacheCollection: dependency that was never an entrypoint', ()
       processingStarted: true,
       transformed: false,
     });
-    resetContentOnDisk = 'export const reset = "* { margin: 1px }";';
-    resetMtime += 1;
+    fileSystem.write(resetName, changedReset);
 
     expect(checkParent()).toEqual({
       changed: true,
@@ -312,7 +294,10 @@ describe('TransformCacheCollection: dependency that was never an entrypoint', ()
         },
       ],
     ]);
-    cache = new TransformCacheCollection<MockEntrypoint>({ entrypoints });
+    cache = new TransformCacheCollection<MockEntrypoint>({
+      entrypoints,
+      fileSystem,
+    });
     cache.delete('entrypoints', resetName);
     cache.checkFreshness(resetName, resetName);
     cache.invalidateIfChanged(themeName, themeContent, undefined, 'fs');

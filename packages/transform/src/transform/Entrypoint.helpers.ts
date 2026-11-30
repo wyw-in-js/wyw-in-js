@@ -1,9 +1,9 @@
-import { readFileSync } from 'fs';
 import { createRequire } from 'module';
 import { dirname, extname, isAbsolute } from 'path';
 import type { Debugger, EvalRule, Evaluator } from '@wyw-in-js/shared';
-import { logger, stripQueryAndHash } from '@wyw-in-js/shared';
+import { logger } from '@wyw-in-js/shared';
 
+import { toDiskPath } from '../cache/cacheKey';
 import { oxcShaker } from '../shaker';
 import type { ParentEntrypoint } from '../types';
 import { getFileIdx } from '../utils/getFileIdx';
@@ -67,7 +67,7 @@ export function loadAndParse(
     options: { pluginOptions },
   } = services;
 
-  const filename = stripQueryAndHash(name);
+  const filename = toDiskPath(name);
   const extension = extname(filename);
 
   if (!pluginOptions.extensions.includes(extension)) {
@@ -97,7 +97,7 @@ export function loadAndParse(
     }
   }
 
-  code ??= readFileSync(filename, 'utf-8');
+  code ??= services.cache.fileSystem.readFile(filename);
 
   const { action } = getMatchedRule(pluginOptions.rules, filename, code);
 

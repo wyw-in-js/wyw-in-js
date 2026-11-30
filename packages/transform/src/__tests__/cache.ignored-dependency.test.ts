@@ -1,7 +1,6 @@
-import fs from 'node:fs';
-
 import { TransformCacheCollection } from '../cache';
 import type { IEntrypointDependency } from '../transform/Entrypoint.types';
+import { MemoryFileSystem } from './__utils__/memoryFileSystem';
 
 type MockEntrypoint = {
   dependencies: Map<string, Pick<IEntrypointDependency, 'resolved'>>;
@@ -17,9 +16,6 @@ type MockEntrypoint = {
   transformed?: boolean;
 };
 
-const mockedReadFileSync = jest.spyOn(fs, 'readFileSync');
-const mockedStatSync = jest.spyOn(fs, 'statSync');
-
 // An asset import (`import bg from './bg.svg'`) creates an entrypoint that the
 // ignore rules mark as ignored. The workflow never processes it, so it never
 // gets a transform result and `transformed` stays false for its whole life. The
@@ -33,8 +29,7 @@ describe('TransformCacheCollection: ignored dependency entrypoint', () => {
   const parentContent = 'import bg from "./bg.svg"; export { bg };';
 
   let cache: TransformCacheCollection<MockEntrypoint>;
-  let assetContentOnDisk: string;
-  let assetMtime: number;
+  let fileSystem: MemoryFileSystem;
 
   const publishAsset = (generation: number, ignored = true) => {
     // A child entrypoint is created without loaded code, so the cache reads the
@@ -66,26 +61,10 @@ describe('TransformCacheCollection: ignored dependency entrypoint', () => {
   const checkParent = () =>
     cache.invalidateIfChangedWithDetails(parentName, parentContent, 'loaded');
 
-  afterAll(() => {
-    mockedReadFileSync.mockRestore();
-    mockedStatSync.mockRestore();
-  });
-
   beforeEach(() => {
-    assetContentOnDisk = assetContent;
-    assetMtime = 200;
-    mockedStatSync.mockReset();
-    mockedStatSync.mockImplementation((path) => {
-      if (path === assetName) return { mtimeMs: assetMtime } as fs.Stats;
-      throw new Error(`Unexpected statSync call: ${String(path)}`);
-    });
-    mockedReadFileSync.mockReset();
-    mockedReadFileSync.mockImplementation((path) => {
-      if (path === assetName) return assetContentOnDisk;
-      throw new Error(`Unexpected readFileSync call: ${String(path)}`);
-    });
+    fileSystem = new MemoryFileSystem({ [assetName]: assetContent });
 
-    cache = new TransformCacheCollection<MockEntrypoint>();
+    cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
     publishAsset(1);
     publishParent(1);
   });
@@ -98,8 +77,7 @@ describe('TransformCacheCollection: ignored dependency entrypoint', () => {
   });
 
   it('still detects a change of the asset on disk', () => {
-    assetContentOnDisk = '<svg viewBox="0 0 1 1" />';
-    assetMtime += 1;
+    fileSystem.write(assetName, '<svg viewBox="0 0 1 1" />');
 
     expect(checkParent()).toEqual({
       changed: true,
@@ -125,7 +103,7 @@ describe('TransformCacheCollection: ignored dependency entrypoint', () => {
   });
 
   it('keeps an unfinished non-ignored entrypoint unknown', () => {
-    cache = new TransformCacheCollection<MockEntrypoint>();
+    cache = new TransformCacheCollection<MockEntrypoint>({ fileSystem });
     publishAsset(1, false);
     publishParent(1);
 

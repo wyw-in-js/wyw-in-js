@@ -1,7 +1,4 @@
-import fs from 'node:fs';
-
-import { stripQueryAndHash } from '@wyw-in-js/shared';
-
+import { toDiskPath } from '../cache/cacheKey';
 import type { ParentEntrypoint } from '../types';
 import { currentPipelineObserver } from '../telemetry/observer';
 
@@ -257,7 +254,7 @@ function innerCreateEntrypoint(
       ));
   } else {
     try {
-      currentCode = fs.readFileSync(stripQueryAndHash(name), 'utf8');
+      currentCode = cache.fileSystem.readFile(toDiskPath(name));
     } catch {
       changed = false;
     }

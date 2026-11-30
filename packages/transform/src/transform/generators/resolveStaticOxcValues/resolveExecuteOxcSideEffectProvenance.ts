@@ -80,7 +80,7 @@ export function* resolveExecuteOxcSideEffectProvenance(
   for (const dependency of executeSideEffectDependencies) {
     const strippedDependency = stripQueryAndHash(dependency);
     if (isAbsolute(strippedDependency)) {
-      action.services.cache.checkFreshness(dependency, strippedDependency);
+      action.services.cache.checkFreshness(dependency);
     }
 
     action.entrypoint.addInvalidationDependency({

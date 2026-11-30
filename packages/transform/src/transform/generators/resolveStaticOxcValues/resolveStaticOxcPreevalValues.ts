@@ -402,7 +402,7 @@ export function* resolveStaticOxcPreevalValues(
   for (const dependency of staticDependencies) {
     const strippedDependency = stripQueryAndHash(dependency);
     if (isAbsolute(strippedDependency)) {
-      this.services.cache.checkFreshness(dependency, strippedDependency);
+      this.services.cache.checkFreshness(dependency);
     }
 
     this.entrypoint.addInvalidationDependency({

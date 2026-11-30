@@ -12,6 +12,7 @@ import {
   FileScopedStore,
   type FileScopedStoreToken,
 } from './cache/fileScopedStore';
+import { type CacheFileSystem, nodeFileSystem } from './cache/fileSystem';
 import type { BarrelManifestCacheEntry } from './transform/barrelManifest.types';
 import type { Entrypoint } from './transform/Entrypoint';
 import type { IEvaluatedEntrypoint } from './transform/EvaluatedEntrypoint';
@@ -24,6 +25,11 @@ interface ICaches<TEntrypoint extends IBaseCachedEntrypoint> {
   /** @internal Cache views must be created by transform internals. */
   epochOwner: TransformCacheCollection<IBaseCachedEntrypoint>;
   exports: Map<string, string[]>;
+  /**
+   * @internal How the cache and its readers read the disk: the adapter of
+   * `epochOwner` when omitted, else the disk of this process.
+   */
+  fileSystem: CacheFileSystem;
 }
 
 type MapValue<T> = T extends Map<string, infer V> ? V : never;
@@ -49,6 +55,9 @@ export class TransformCacheCollection<
 
   public readonly exports: Map<string, string[]>;
 
+  /** @internal */
+  public readonly fileSystem: CacheFileSystem;
+
   private readonly fileScopedStores = new Map<
     FileScopedStoreToken<unknown>,
     FileScopedStore<unknown>
@@ -56,6 +65,8 @@ export class TransformCacheCollection<
 
   constructor(caches: Partial<ICaches<TEntrypoint>> = {}) {
     super(caches.epochOwner);
+    this.fileSystem =
+      caches.fileSystem ?? caches.epochOwner?.fileSystem ?? nodeFileSystem;
     this.barrelManifests = caches.barrelManifests || new Map();
     this.entrypoints = caches.entrypoints || new Map();
     this.entrypoints.forEach((_value, key) =>

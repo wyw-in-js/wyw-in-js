@@ -690,6 +690,77 @@ export const sessionScenarios: FreshnessScenario[] = [
     ],
   },
   {
+    id: 'query-variants-invalidate-plain-path',
+    title:
+      'invalidateForFile of the plain path and an edit hidden from mtime ' +
+      'while the cache holds ?query variants',
+    refs: ['#278', '#411'],
+    files: {
+      'root.ts': styled(
+        ["import { color } from './dep?inline';"],
+        'color: ${color};'
+      ),
+      'dep.ts': runtimeValue('color', 'blue'),
+    },
+    steps: [
+      {
+        do: 'transform',
+        calls: [{ file: 'root.ts?variant' }],
+        expect: {
+          css: { 'root.ts?variant': ['color:blue;'] },
+          prepared: ['dep.ts?inline', 'root.ts?variant'],
+          evaluated: ['dep.ts?inline', 'root.ts?variant'],
+        },
+      },
+      { do: 'invalidate', files: ['dep.ts'] },
+      {
+        do: 'write',
+        files: { 'dep.ts': runtimeValue('color', 'red') },
+        mtime: 'preserve',
+      },
+      {
+        do: 'transform',
+        calls: [{ file: 'root.ts?variant' }],
+        note: 'the edit reaches the variant that imports dep.ts?inline',
+        expect: {
+          css: { 'root.ts?variant': ['color:red;'] },
+          prepared: ['dep.ts?inline', 'root.ts?variant'],
+          evaluated: ['dep.ts?inline', 'root.ts?variant'],
+        },
+      },
+      {
+        do: 'consumeInvalidation',
+        file: 'dep.ts?inline',
+        note:
+          'a consumer besides the eval broker: the invalidation version is ' +
+          'shared by the path without query',
+        expect: { consumed: false },
+        knownBug: {
+          impact: 'correctness',
+          description:
+            'There is one cursor per request id, not per consumer: the eval ' +
+            'broker took the invalidation of dep.ts?inline while it loaded ' +
+            'the dependency for the transform above, so another consumer of ' +
+            'the same cache does not learn about it. See ' +
+            'invalidation-cursor-api.',
+          intended: { consumed: true },
+        },
+      },
+      {
+        do: 'consumeInvalidation',
+        file: 'dep.ts?inline',
+        note: 'the same consumer asks again without a new invalidation',
+        expect: { consumed: false },
+      },
+      {
+        do: 'consumeInvalidation',
+        file: 'dep.ts',
+        note: 'the plain path has a cursor of its own',
+        expect: { consumed: true },
+      },
+    ],
+  },
+  {
     id: 'explicit-invalidate',
     title: 'explicit invalidation (invalidateForFile, as in Vite HMR)',
     refs: ['#411', '#423'],

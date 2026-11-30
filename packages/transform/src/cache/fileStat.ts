@@ -1,4 +1,5 @@
-import fs, { type BigIntStats, type Stats } from 'node:fs';
+import type { DiskPath } from './cacheKey';
+import type { CacheFileStats, CacheFileSystem } from './fileSystem';
 
 export interface FileStat {
   mtimeMs: number;
@@ -6,8 +7,8 @@ export interface FileStat {
 }
 
 // Nanosecond timestamps distinguish writes within one millisecond. Keep
-// compatibility with partial stats returned by mocks or exotic filesystems.
-export const toFileStat = (stats: Stats | BigIntStats): FileStat => {
+// compatibility with partial stats returned by exotic filesystems.
+export const toFileStat = (stats: CacheFileStats): FileStat => {
   const mtimeMs = Number(stats.mtimeMs);
   if ('mtimeNs' in stats) {
     return {
@@ -27,8 +28,10 @@ export const toFileStat = (stats: Stats | BigIntStats): FileStat => {
   };
 };
 
-export const readFileStat = (filename: string): FileStat =>
-  toFileStat(fs.statSync(filename, { bigint: true }));
+export const readFileStat = (
+  fileSystem: CacheFileSystem,
+  filename: DiskPath
+): FileStat => toFileStat(fileSystem.stat(filename));
 
 export const isFileStatUnchanged = (
   current: FileStat,

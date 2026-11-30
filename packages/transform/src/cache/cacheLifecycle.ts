@@ -7,22 +7,18 @@ import {
 import { CacheKeySaltBusyError } from '../transform/actions/CacheKeySaltBusyError';
 import { currentPipelineObserver } from '../telemetry/observer';
 import { hashContent } from '../utils/contentHash';
+import {
+  type CacheEpochState,
+  createPendingEpochState,
+  createReadyEpochState,
+} from './cacheEpochState';
 import { CacheFreshness, type PendingUnknownGraph } from './cacheFreshness';
+import { toCacheKey, toRequestId, type RequestId } from './cacheKey';
 import type { IBaseCachedEntrypoint } from './cacheTypes';
 
 export interface TransformCacheEpoch {
   readonly owner: TransformCacheCollection<IBaseCachedEntrypoint>;
   readonly version: number;
-}
-
-interface CacheEpochState {
-  abortController: AbortController;
-  abortError: CacheEpochAbortedError | null;
-  failure: Error | null;
-  ready: Promise<void>;
-  rejectReady: (error: Error) => void;
-  resolveReady: () => void;
-  status: 'failed' | 'pending' | 'ready';
 }
 
 interface KeySaltLeaseWaiter {
@@ -49,43 +45,13 @@ type GraphTraversalTokenState =
       kind: 'legacy';
       owner: TransformCacheCollection<IBaseCachedEntrypoint>;
       version: number;
-      visited: Set<string>;
+      visited: Set<RequestId>;
     };
 
 const graphTraversalTokenStates = new WeakMap<
   object,
   GraphTraversalTokenState
 >();
-
-const createPendingEpochState = (): CacheEpochState => {
-  let resolveReady!: () => void;
-  let rejectReady!: (error: Error) => void;
-  const ready = new Promise<void>((resolve, reject) => {
-    resolveReady = resolve;
-    rejectReady = reject;
-  });
-  ready.catch(() => undefined);
-
-  return {
-    abortController: new AbortController(),
-    abortError: null,
-    failure: null,
-    ready,
-    rejectReady,
-    resolveReady,
-    status: 'pending',
-  };
-};
-
-const createReadyEpochState = (): CacheEpochState => ({
-  abortController: new AbortController(),
-  abortError: null,
-  failure: null,
-  ready: Promise.resolve(),
-  rejectReady: () => {},
-  resolveReady: () => {},
-  status: 'ready',
-});
 
 export abstract class CacheLifecycle<
   TEntrypoint extends IBaseCachedEntrypoint,
@@ -107,7 +73,7 @@ export abstract class CacheLifecycle<
   private lifecycleVersion = 0;
 
   private readonly legacyFileRecoveryErrors = new Map<
-    string,
+    RequestId,
     { error: Error; version: number }
   >();
 
@@ -117,7 +83,7 @@ export abstract class CacheLifecycle<
   } | null = null;
 
   private readonly legacyPendingUnknownGraphs = new Map<
-    string,
+    RequestId,
     PendingUnknownGraph
   >();
 
@@ -368,7 +334,7 @@ export abstract class CacheLifecycle<
         key
       );
     }
-    return this.keySalt ? `${key}::${this.keySalt}` : key;
+    return toCacheKey(key, this.keySalt);
   }
 
   public getKeySalt(): string | null {
@@ -479,10 +445,11 @@ export abstract class CacheLifecycle<
         graphTraversalToken
       );
     }
-    const recovery = this.legacyFileRecoveryErrors.get(filename);
+    const id = toRequestId(filename);
+    const recovery = this.legacyFileRecoveryErrors.get(id);
     if (!recovery) return null;
     if (recovery.version > sinceVersion) return recovery.error;
-    const pending = this.legacyPendingUnknownGraphs.get(filename);
+    const pending = this.legacyPendingUnknownGraphs.get(id);
     return pending && graphTraversalToken !== pending.recoveryToken
       ? recovery.error
       : null;
@@ -569,18 +536,17 @@ export abstract class CacheLifecycle<
     const error = graphTraversalToken
       ? this.getGraphTraversalTokenError(graphTraversalToken)
       : null;
+    const id = toRequestId(filename);
     if (error) {
       if (
         state?.kind === 'legacy' &&
-        this.epochOwner.legacyPendingUnknownGraphs.has(filename)
+        this.epochOwner.legacyPendingUnknownGraphs.has(id)
       ) {
-        throw (
-          this.epochOwner.legacyFileRecoveryErrors.get(filename)?.error ?? error
-        );
+        throw this.epochOwner.legacyFileRecoveryErrors.get(id)?.error ?? error;
       }
       throw error;
     }
-    if (state?.kind === 'legacy') state.visited.add(filename);
+    if (state?.kind === 'legacy') state.visited.add(id);
   }
 
   protected canTraverseUnknownGraph(
@@ -596,25 +562,28 @@ export abstract class CacheLifecycle<
         state.epoch.owner.getEpochError(state.epoch) === null
       );
     }
-    state.visited.add(filename);
+    const id = toRequestId(filename);
+    state.visited.add(id);
     if (
       state.owner !== this.epochOwnerCache ||
       this.getGraphTraversalTokenError(graphTraversalToken) !== null
     ) {
       return false;
     }
-    const pending = this.epochOwner.legacyPendingUnknownGraphs.get(filename);
+    const pending = this.epochOwner.legacyPendingUnknownGraphs.get(id);
     return !pending || pending.recoveryToken === graphTraversalToken;
   }
 
   protected getPendingUnknownGraph(
     filename: string
   ): PendingUnknownGraph | undefined {
-    return this.epochOwner.legacyPendingUnknownGraphs.get(filename);
+    return this.epochOwner.legacyPendingUnknownGraphs.get(
+      toRequestId(filename)
+    );
   }
 
   protected deletePendingUnknownGraph(filename: string): void {
-    this.epochOwner.legacyPendingUnknownGraphs.delete(filename);
+    this.epochOwner.legacyPendingUnknownGraphs.delete(toRequestId(filename));
   }
 
   /** @deprecated Will be removed in 3.0. */
@@ -655,14 +624,15 @@ export abstract class CacheLifecycle<
     sourceCode: string,
     recoveryToken: object
   ): void {
+    const id = toRequestId(filename);
     graphTraversalTokenStates.set(recoveryToken, {
       kind: 'legacy',
       owner: this.epochOwnerCache,
       version: this.getLifecycleVersion(),
-      visited: new Set([filename]),
+      visited: new Set([id]),
     });
     const lifecycle = this.epochOwner as unknown as CacheLifecycle<TEntrypoint>;
-    lifecycle.legacyPendingUnknownGraphs.set(filename, {
+    lifecycle.legacyPendingUnknownGraphs.set(id, {
       dependencies: new Set(unknownDependencies),
       recoveryToken,
       sourceHash: hashContent(sourceCode),
@@ -686,7 +656,7 @@ export abstract class CacheLifecycle<
     ) {
       return;
     }
-    this.legacyPendingUnknownGraphs.delete(filename);
+    this.legacyPendingUnknownGraphs.delete(toRequestId(filename));
   }
 
   /** @internal Use beginUnknownGraphRecovery unless the pending epoch is observed. */
@@ -968,10 +938,11 @@ export abstract class CacheLifecycle<
     error: Error,
     version: number
   ): void {
+    const recovery = { error, version };
     if (subject === undefined) {
-      this.legacyGlobalRecoveryError = { error, version };
+      this.legacyGlobalRecoveryError = recovery;
     } else {
-      this.legacyFileRecoveryErrors.set(subject, { error, version });
+      this.legacyFileRecoveryErrors.set(toRequestId(subject), recovery);
     }
   }
 
