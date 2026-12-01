@@ -11,7 +11,7 @@
     "@types/node": "^22.0.0",
     "@wyw-in-js/eslint-config": "workspace:*",
     "@wyw-in-js/ts-config": "workspace:*",
-    "esbuild": "^0.15.16"
+    "esbuild": "^0.28.2"
   },
   "engines": {
     "node": ">=22.0.0"

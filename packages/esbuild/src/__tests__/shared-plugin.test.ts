@@ -172,24 +172,21 @@ describe('esbuild plugin instance shared by builds', () => {
       tagResolver,
     });
 
-    const result = (await esbuild.build({
-      ...buildOptions('themed.js', [plugin]),
-      incremental: true,
-    })) as esbuild.BuildIncremental;
+    const context = await esbuild.context(buildOptions('themed.js', [plugin]));
 
     try {
-      expect(getCssText(result)).toContain('color:blue;');
+      expect(getCssText(await context.rebuild())).toContain('color:blue;');
       expect(resolved).toContain('./theme');
 
       // The first build prepares modules from scratch. A rebuild reuses them,
       // so the custom resolver is asked less (only by the evaluation).
       const coldResolved = resolved.splice(0);
-      const rebuilt = await result.rebuild();
+      const rebuilt = await context.rebuild();
 
       expect(getCssText(rebuilt)).toContain('color:blue;');
       expect(resolved.length).toBeLessThan(coldResolved.length);
     } finally {
-      result.rebuild.dispose();
+      await context.dispose();
     }
   }, 60_000);
 });

@@ -80,20 +80,17 @@ it('does not keep stale imported objects between rebuilds when globalCache is en
     },
   });
 
-  let build: esbuild.BuildIncremental | null = null;
+  const context = await esbuild.context({
+    entryPoints: [entryFile],
+    bundle: true,
+    format: 'esm',
+    write: false,
+    outdir,
+    plugins: [plugin],
+  });
 
   try {
-    build = (await esbuild.build({
-      entryPoints: [entryFile],
-      bundle: true,
-      format: 'esm',
-      write: false,
-      outdir,
-      incremental: true,
-      plugins: [plugin],
-    })) as esbuild.BuildIncremental;
-
-    const initialCss = getCssText(build);
+    const initialCss = getCssText(await context.rebuild());
     expect(initialCss).toContain('blue');
 
     fs.writeFileSync(
@@ -107,7 +104,7 @@ it('does not keep stale imported objects between rebuilds when globalCache is en
       ].join('\n')
     );
 
-    await build.rebuild();
+    await context.rebuild();
 
     fs.writeFileSync(
       entryFile,
@@ -124,12 +121,11 @@ it('does not keep stale imported objects between rebuilds when globalCache is en
       ].join('\n')
     );
 
-    const rebuilt = (await build.rebuild()) as esbuild.BuildIncremental;
-    const updatedCss = getCssText(rebuilt);
+    const updatedCss = getCssText(await context.rebuild());
 
     expect(updatedCss).toContain('red');
     expect(updatedCss).not.toContain('blue');
   } finally {
-    build?.rebuild.dispose();
+    await context.dispose();
   }
 });
