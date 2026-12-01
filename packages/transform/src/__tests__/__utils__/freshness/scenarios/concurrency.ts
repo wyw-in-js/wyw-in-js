@@ -259,23 +259,10 @@ export const concurrencyScenarios: FreshnessScenario[] = [
       { do: 'release', id: 'stale' },
       {
         do: 'join',
+        note:
+          'by design in 2.x (#256): the superseded call restarts on the new ' +
+          'revision of the file and returns its CSS',
         expect: { css: { stale: ['background:blue;'] }, ...fromCache },
-        knownBug: {
-          impact: 'correctness',
-          description:
-            'A superseded transform call with the old code returns the CSS ' +
-            'of the new revision of the file: the workflow restarts on ' +
-            'supersededWith. This breaks the contract "the output matches ' +
-            'the code passed in": a bundler with a persistent cache keyed by ' +
-            'the input hash would store the output of the new revision under ' +
-            'the old content. Debatable: the supersede mechanism is designed ' +
-            'this way.',
-          intended: {
-            css: { stale: ['color:blue;'] },
-            prepared: undefined,
-            evaluated: undefined,
-          },
-        },
       },
       {
         do: 'transform',
@@ -324,6 +311,15 @@ export const concurrencyScenarios: FreshnessScenario[] = [
           },
           prepared: ['shared.ts'],
           evaluated: [],
+        },
+        knownBug: {
+          impact: 'performance',
+          description:
+            'shared.ts is prepared as a root again although nothing ' +
+            'changed: its root publication was replaced by the evaluated ' +
+            'dependency copy from entry.ts. A follow-up change keeps one ' +
+            'prepared module per file version for roots and dependencies.',
+          intended: fromCache,
         },
       },
       {

@@ -28,5 +28,17 @@ export const toDiskPath = (id: string, explicitPath?: string): DiskPath =>
 export const toCacheKey = (id: string, salt: string | null): CacheKey =>
   (salt ? `${id}::${salt}` : id) as CacheKey;
 
+/** The request id of `key` under `salt`, or nothing for another salt. */
+export const fromCacheKey = (
+  key: string,
+  salt: string | null
+): RequestId | undefined => {
+  if (!salt) return key as RequestId;
+  const suffix = `::${salt}`;
+  return key.endsWith(suffix)
+    ? (key.slice(0, -suffix.length) as RequestId)
+    : undefined;
+};
+
 /** A key that already carries the key salt, e.g. one that `getKey` built. */
 export const asCacheKey = (key: string): CacheKey => key as CacheKey;
