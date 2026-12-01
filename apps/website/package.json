@@ -2,7 +2,7 @@
   "name": "@wyw-in-js/website",
   "version": "2.0.0",
   "dependencies": {
-    "next": "^13.5.4",
+    "next": "^16.4.6",
     "nextra": "^2.13.1",
     "nextra-theme-docs": "^2.13.1",
     "react": "^18.2.0",
@@ -14,11 +14,18 @@
     "@wyw-in-js/eslint-config": "workspace:*",
     "@wyw-in-js/ts-config": "workspace:*"
   },
+  "browserslist": [
+    "chrome 64",
+    "edge 79",
+    "firefox 67",
+    "opera 51",
+    "safari 12"
+  ],
   "private": true,
   "scripts": {
-    "deploy": "node ./scripts/sync-root-docs.cjs && next build && next export --outdir dist && touch ./dist/.nojekyll",
+    "deploy": "node ./scripts/sync-root-docs.cjs && next build --webpack && touch ./dist/.nojekyll",
     "lint": "eslint --ext .js,.ts .",
-    "start": "node ./scripts/sync-root-docs.cjs && next dev",
+    "start": "node ./scripts/sync-root-docs.cjs && next dev --webpack",
     "test": "bun test components/log-analyzer/__tests__"
   }
 }

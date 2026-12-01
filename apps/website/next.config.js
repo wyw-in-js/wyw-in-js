@@ -4,6 +4,8 @@ const withNextra = require('nextra')({
 });
 
 module.exports = withNextra({
+  output: 'export',
+  distDir: 'dist',
   images: {
     unoptimized: true,
   },
