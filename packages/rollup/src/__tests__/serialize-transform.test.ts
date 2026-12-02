@@ -346,9 +346,9 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
   it('omits dependency loading when the Rollup context has no load API', async () => {
     const { default: wywInJS } = await import('../index');
     const plugin = wywInJS({ serializeTransform: false });
-    let offeredLoad: unknown = 'not-called';
+    let loadedByPlugin: unknown = 'not-called';
     fake.answerOnce(async (call) => {
-      offeredLoad = call.input.bundler.load;
+      loadedByPlugin = await loadDependency(call, '/abs/dep.ts', './dep');
       return unstyled(call.file.code);
     });
 
@@ -363,8 +363,7 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
         '/abs/entry.ts'
       )
     ).resolves.toEqual({ code: 'console.log("test")', map: null });
-    // Without a loader of the bundler the session reads dependencies from disk.
-    expect(offeredLoad).toBeUndefined();
+    expect(loadedByPlugin).toBeUndefined();
   });
 
   it('bypasses serialization for Rollup dependency loads triggered by the parent transform', async () => {
