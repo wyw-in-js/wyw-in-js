@@ -584,15 +584,12 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       { importer, kind, specifier },
       {
         extensions: state.evalOptions.extensions ?? [],
-        native: (request) => {
-          const file = stripQueryAndHash(request.specifier);
-          const resolved = resolveFromImporterFile(
-            file,
+        native: (request) =>
+          resolveFromImporterFile(
+            request.specifier,
             request.importer,
             request.kind
-          );
-          return `${resolved}${request.specifier.slice(file.length)}`;
-        },
+          ),
       }
     );
 
@@ -966,11 +963,13 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
 
         const resolved = hasResolvedOverride
           ? stripQueryAndHash(resolvedOverride)
-          : resolveFromImporterFile(
-              stripQueryAndHash(specifier),
-              importerFile,
-              'require',
-              nodeRequire
+          : stripQueryAndHash(
+              resolveFromImporterFile(
+                specifier,
+                importerFile,
+                'require',
+                nodeRequire
+              )
             );
 
         const override = getEvalRequireOverride(specifier, resolved);

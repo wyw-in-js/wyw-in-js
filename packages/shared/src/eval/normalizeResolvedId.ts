@@ -4,6 +4,8 @@ import path from 'path';
 import type { EvalResolverKind } from '../options/types';
 import { stripQueryAndHash } from '../parseRequest';
 
+import { parseSpecifier } from './nativeResolver';
+
 export type NormalizeRequest = {
   importer: string;
   kind: EvalResolverKind;
@@ -89,7 +91,7 @@ export function normalizeResolvedId(
     const resolved = native({
       importer: importerFile,
       kind,
-      specifier: stripQueryAndHash(specifier),
+      specifier: parseSpecifier(specifier).filename,
     });
     if (resolved && resolved !== stripped) {
       return `${resolved}${suffix}`;

@@ -124,6 +124,18 @@ const main = async () => {
       },
     }
   );
+  // The same mock is resolved with the configured export conditions.
+  await runFixture(
+    'fixtures/import-overrides/index.js',
+    'fixtures/import-overrides/expected.css',
+    'execute',
+    {
+      conditionNames: ['custom', '...'],
+      importOverrides: {
+        './**/import-overrides/theme.js': { mock: '#theme' },
+      },
+    }
+  );
 };
 
 main().then(

@@ -4,7 +4,7 @@ import { createRequire } from 'module';
 import { pathToFileURL } from 'url';
 
 import type { EvalResolverKind, OxcOptions } from '../options/types';
-import { parseRequest } from '../parseRequest';
+import { parseRequest, type ParsedRequest } from '../parseRequest';
 
 /**
  * The native resolver of wyw-in-js: Oxc's resolver with the options that the
@@ -55,6 +55,21 @@ export type NativeResolver = {
 };
 
 const unique = <T>(items: readonly T[]): T[] => Array.from(new Set(items));
+
+/**
+ * Splits a specifier into the request and its `?query` / `#hash` suffix, as
+ * `parseRequest` does, except that a leading `#` names a package import
+ * (`#theme`), not a hash.
+ */
+export const parseSpecifier = (specifier: string): ParsedRequest => {
+  if (!specifier.startsWith('#')) return parseRequest(specifier);
+
+  const { filename, hash, query } = parseRequest(specifier.slice(1));
+  return { filename: `#${filename}`, hash, query };
+};
+
+const toSuffix = ({ hash, query }: ParsedRequest): string =>
+  `${query ? `?${query}` : ''}${hash ? `#${hash}` : ''}`;
 
 export const expandNativeResolverConditions = (
   kind: EvalResolverKind,
@@ -177,7 +192,8 @@ export const createNativeResolver = (
       oxcOptions,
       specifier,
     }) => {
-      const { filename, query, hash } = parseRequest(specifier);
+      const request = parseSpecifier(specifier);
+      const { filename } = request;
       const factory = getFactory(
         createResolverOptions({ conditionNames, extensions, kind, oxcOptions })
       );
@@ -191,9 +207,8 @@ export const createNativeResolver = (
         filename,
         result.path
       );
-      const suffix = `${query ? `?${query}` : ''}${hash ? `#${hash}` : ''}`;
 
-      return `${resolved}${suffix}`;
+      return `${resolved}${toSuffix(request)}`;
     },
   };
 };
@@ -221,10 +236,12 @@ export type ImporterResolvers = {
 
 /**
  * Resolves `specifier` from `importerFile`. Without configured conditions it is
- * `createRequire(importer).resolve`, Node's own algorithm. With conditions it
- * is the native resolver with the conditions of this edge kind, the extensions
- * and `oxcOptions.resolver`, the same resolver the eval broker uses; its
- * failure is a `MODULE_NOT_FOUND` error.
+ * `createRequire(importer).resolve`, Node's own algorithm, and only when that
+ * misses is a `?query` / `#hash` suffix cut off and put back after the file.
+ * With conditions it is the native resolver with the conditions of this edge
+ * kind, the extensions and `oxcOptions.resolver`, the same resolver the eval
+ * broker uses; it keeps the suffix, and its failure is a `MODULE_NOT_FOUND`
+ * error.
  */
 export const resolveFromImporter = (
   specifier: string,
@@ -240,10 +257,20 @@ export const resolveFromImporter = (
   if (!conditions) {
     const importerRequire =
       nodeRequire ?? createRequire(pathToFileURL(importerFile).href);
-    return preferJsOverCjsForExtensionlessFileSpecifier(
-      specifier,
-      importerRequire.resolve(specifier)
-    );
+    try {
+      return preferJsOverCjsForExtensionlessFileSpecifier(
+        specifier,
+        importerRequire.resolve(specifier)
+      );
+    } catch (error) {
+      const request = parseSpecifier(specifier);
+      if (request.filename === specifier) throw error;
+      const resolved = preferJsOverCjsForExtensionlessFileSpecifier(
+        request.filename,
+        importerRequire.resolve(request.filename)
+      );
+      return `${resolved}${toSuffix(request)}`;
+    }
   }
 
   if (!nativeResolve) {
