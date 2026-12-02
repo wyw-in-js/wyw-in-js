@@ -1,0 +1,5 @@
+{
+  "imports": {
+    "#theme": "./mock-theme.js"
+  }
+}
