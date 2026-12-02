@@ -159,37 +159,25 @@ describe('esbuild plugin instance shared by builds', () => {
     expect(getCssText(await styled)).toContain('color:green;');
   }, 60_000);
 
-  it('keeps prepared modules across rebuilds of one build', async () => {
-    const resolved: string[] = [];
-    const plugin = wywInJS({
-      configFile: false,
-      eval: {
-        customResolver: async (specifier) => {
-          resolved.push(specifier);
-          return null;
-        },
-      },
-      tagResolver,
-    });
+  it('gives each rebuild of one build the CSS of the current sources', async () => {
+    const plugin = wywInJS({ configFile: false, tagResolver });
 
-    const result = (await esbuild.build({
-      ...buildOptions('themed.js', [plugin]),
-      incremental: true,
-    })) as esbuild.BuildIncremental;
+    const context = await esbuild.context(buildOptions('themed.js', [plugin]));
 
     try {
-      expect(getCssText(result)).toContain('color:blue;');
-      expect(resolved).toContain('./theme');
+      expect(getCssText(await context.rebuild())).toContain('color:blue;');
+      expect(getCssText(await context.rebuild())).toContain('color:blue;');
 
-      // The first build prepares modules from scratch. A rebuild reuses them,
-      // so the custom resolver is asked less (only by the evaluation).
-      const coldResolved = resolved.splice(0);
-      const rebuilt = await result.rebuild();
+      writeFileSync(
+        path.join(root, 'src', 'theme.js'),
+        "export const color = (() => 'red')();\n"
+      );
+      const edited = getCssText(await context.rebuild());
 
-      expect(getCssText(rebuilt)).toContain('color:blue;');
-      expect(resolved.length).toBeLessThan(coldResolved.length);
+      expect(edited).toContain('color:red;');
+      expect(edited).not.toContain('color:blue;');
     } finally {
-      result.rebuild.dispose();
+      await context.dispose();
     }
   }, 60_000);
 });
