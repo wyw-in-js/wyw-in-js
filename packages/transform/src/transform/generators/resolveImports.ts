@@ -7,6 +7,7 @@ import {
 import { getEvalOptions } from '../../utils/evalOptions';
 import { getFileIdx } from '../../utils/getFileIdx';
 import { applyImportOverride } from '../../utils/importOverrides';
+import { getEvalResolveOptions } from '../../utils/nativeResolver';
 import type { Entrypoint } from '../Entrypoint';
 import { getStack, isSuperSet, mergeOnly } from '../Entrypoint.helpers';
 import type { IEntrypointDependency } from '../Entrypoint.types';
@@ -59,16 +60,19 @@ function applyImportOverrides(
     return resolvedImports;
   }
 
-  const { root } = services.options;
+  const { pluginOptions, root } = services.options;
   const importer = entrypoint.name;
   const stack = getStack(entrypoint);
+  const resolveOptions = getEvalResolveOptions(pluginOptions);
 
   return resolvedImports.map((dependency) => {
     const overridden = applyImportOverride({
       getStack: () => stack,
       importOverrides: overrides,
       importer,
+      kind: 'import',
       only: dependency.only,
+      resolveOptions,
       resolved: dependency.resolved,
       root,
       source: dependency.source,

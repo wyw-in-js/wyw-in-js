@@ -4,6 +4,7 @@ import {
   createNativeResolver,
   expandNativeResolverConditions,
   type NativeResolverParams,
+  type StrictOptions,
 } from '@wyw-in-js/shared';
 
 import type { EvalRunnerConditions } from '../eval/protocol';
@@ -38,6 +39,32 @@ export const getEvalRunnerConditions = ({
   return {
     import: expandNativeResolverConditions('import', names),
     require: expandNativeResolverConditions('require', names),
+  };
+};
+
+export type EvalResolveOptions = {
+  conditions?: EvalRunnerConditions;
+  extensions: string[];
+  resolver?: Record<string, unknown>;
+};
+
+/**
+ * The options that a specifier resolved from its importer is resolved with
+ * outside the prepare and eval resolve policy: a mock target and what the eval
+ * runner resolves itself. The INIT of the runner carries the same options.
+ */
+export const getEvalResolveOptions = (
+  pluginOptions: Pick<
+    StrictOptions,
+    'conditionNames' | 'extensions' | 'oxcOptions'
+  >
+): EvalResolveOptions => {
+  const conditions = getEvalRunnerConditions(pluginOptions);
+  const resolver = pluginOptions.oxcOptions?.resolver;
+  return {
+    ...(conditions ? { conditions } : {}),
+    extensions: pluginOptions.extensions,
+    ...(resolver ? { resolver } : {}),
   };
 };
 

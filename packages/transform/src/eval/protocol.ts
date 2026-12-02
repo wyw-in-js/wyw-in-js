@@ -28,6 +28,8 @@ export type EvalRunnerInitPayload = {
     extensions?: string[];
     /** Absent when no conditionNames are configured: Node defaults apply. */
     conditions?: EvalRunnerConditions;
+    /** `oxcOptions.resolver`, which resolution with conditions uses. */
+    resolver?: Record<string, unknown>;
   };
   features: FeatureFlags<'happyDOM'>;
   debugEvalFiles?: boolean;

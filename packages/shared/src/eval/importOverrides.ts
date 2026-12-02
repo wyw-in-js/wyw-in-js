@@ -5,9 +5,17 @@ import { Minimatch } from 'minimatch';
 import { syncResolve } from '../asyncResolveFallback';
 import type {
   EvalRequireMode,
+  EvalResolverKind,
   ImportOverride,
   ImportOverrides,
 } from '../options/types';
+import { stripQueryAndHash } from '../parseRequest';
+
+import {
+  resolveFromImporter,
+  type ImporterResolveOptions,
+  type ImporterResolvers,
+} from './nativeResolver';
 
 /**
  * How `importOverrides` are keyed and matched, how a mock is resolved and what
@@ -61,21 +69,46 @@ export function toImportKey({
   return { key: source, kind: 'package' };
 }
 
+/**
+ * Resolves the target of a `mock` override. A mock that starts with `.` is
+ * taken from `root`. It is resolved from the importer first, with the
+ * configured export conditions of the edge (so `#imports` and a package
+ * self-reference of the importer work), then from the importer stack, with
+ * the extension and index suffixes tried. A mock that names the import itself
+ * (`{ react: { mock: 'react' } }`) keeps Node's conditions.
+ */
 export function resolveMockSpecifier({
   importer,
+  kind = 'import',
   mock,
+  nativeResolve,
+  options = {},
   root,
+  source,
   stack,
 }: {
   importer: string;
+  kind?: EvalResolverKind;
   mock: string;
+  nativeResolve?: ImporterResolvers['nativeResolve'];
+  options?: ImporterResolveOptions;
   root: string | undefined;
+  source?: string;
   stack: string[];
 }): string {
   const specifier =
     mock.startsWith('.') && root ? path.resolve(root, mock) : mock;
+  const importerFile = stripQueryAndHash(importer);
+  const importerOptions =
+    mock === source ? { ...options, conditions: undefined } : options;
 
-  return syncResolve(specifier, importer, stack);
+  try {
+    return resolveFromImporter(specifier, importerFile, kind, importerOptions, {
+      nativeResolve,
+    });
+  } catch {
+    return syncResolve(specifier, importerFile, stack);
+  }
 }
 
 type CompiledImportOverrides = {

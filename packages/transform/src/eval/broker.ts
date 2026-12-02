@@ -36,6 +36,7 @@ import {
   toImportKey,
 } from '../utils/importOverrides';
 import { getEvalOptions } from '../utils/evalOptions';
+import { getEvalResolveOptions } from '../utils/nativeResolver';
 import { getFileIdx } from '../utils/getFileIdx';
 import { hashContent } from '../utils/contentHash';
 import {
@@ -1926,7 +1927,8 @@ export class EvalBroker {
           external: entry.external,
         },
         importerId,
-        stack
+        stack,
+        kind
       );
       if (entry.usedNativeFallback) {
         this.maybeWarnNativeFallback({
@@ -2143,14 +2145,17 @@ export class EvalBroker {
       external?: boolean;
     },
     importerId: string,
-    stack: string[]
+    stack: string[],
+    kind: ResolveRequestPayload['kind']
   ): ResolveResult {
+    const { pluginOptions } = this.currentServices.options;
     const overridden = applyImportOverride({
       getStack: () => stack,
-      importOverrides:
-        this.currentServices.options.pluginOptions.importOverrides,
+      importOverrides: pluginOptions.importOverrides,
       importer: importerId,
+      kind,
       only: resolved.only,
+      resolveOptions: getEvalResolveOptions(pluginOptions),
       resolved: resolved.resolved,
       root: this.currentServices.options.root,
       source: resolved.source,

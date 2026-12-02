@@ -29,7 +29,7 @@ import {
 } from '../resolve/resolvePolicy';
 import { EventEmitter } from '../utils/EventEmitter';
 import { DEFAULT_EVAL_OPTIONS, getEvalOptions } from '../utils/evalOptions';
-import { getEvalRunnerConditions } from '../utils/nativeResolver';
+import { getEvalResolveOptions } from '../utils/nativeResolver';
 
 import type { DebugEvalValueStatus } from './debugEval';
 import type { EvalRunnerInitPayload } from './protocol';
@@ -291,8 +291,7 @@ export const buildRunnerInitPayload = (
   const evalOptions = getEvalOptions(services);
   const { pluginOptions } = services.options;
   const root = services.options.root ?? process.cwd();
-  const { overrideContext, importOverrides, extensions } = pluginOptions;
-  const conditions = getEvalRunnerConditions(pluginOptions);
+  const { overrideContext, importOverrides } = pluginOptions;
   const features = featuresOverride ?? pluginOptions.features;
   const baseGlobals: Record<string, unknown> = {
     ...(evalOptions.globals ?? {}),
@@ -317,8 +316,7 @@ export const buildRunnerInitPayload = (
       errors: evalOptions.errors ?? DEFAULT_EVAL_OPTIONS.errors,
       require: evalOptions.require ?? DEFAULT_EVAL_OPTIONS.require,
       root,
-      extensions,
-      ...(conditions ? { conditions } : {}),
+      ...getEvalResolveOptions(pluginOptions),
     },
     features,
     entrypoint: entrypoint.name,
