@@ -1707,16 +1707,11 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     }
   };
 
-  // `vid` is the identifier of the importing variant, which resolveModule
-  // records the edge on; warnings name the module by its LOAD id. onExecute
-  // hears of every import with a string specifier, before it resolves.
-  const createDynamicImportFn = (
-    vid,
-    sessionRef,
-    importer,
-    onExecute,
-    variant
-  ) => {
+  // The dynamic import of `variant`: resolveModule records the edge on the
+  // variant, and every import with a string specifier is recorded on it
+  // before it resolves. Warnings name the module by its LOAD id.
+  const createDynamicImportFn = (variant, sessionRef) => {
+    const importer = variant.moduleId;
     return async (specifier) => {
       const sessionId = sessionRef.id;
       if (typeof specifier !== 'string') {
@@ -1744,11 +1739,11 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
         importer,
         specifier,
       });
-      onExecute(specifier);
+      addRuntimeRecord(variant, 'dynamic-import', specifier, null);
 
       const resolved = await resolveModule(
         specifier,
-        vid,
+        variant.vid,
         'dynamic-import',
         sessionId,
         variant
@@ -1801,14 +1796,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       require: createRequireFn(variant.vid, (specifier, file) =>
         addRuntimeRecord(variant, 'fallback', specifier, file)
       ),
-      dynamicImport: createDynamicImportFn(
-        variant.vid,
-        sessionRef,
-        variant.moduleId,
-        (specifier) =>
-          addRuntimeRecord(variant, 'dynamic-import', specifier, null),
-        variant
-      ),
+      dynamicImport: createDynamicImportFn(variant, sessionRef),
     };
   };
 
