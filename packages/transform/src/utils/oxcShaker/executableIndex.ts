@@ -21,21 +21,34 @@ export const unwrapAliasExpression = (node: Node): Node =>
 
 const collectScopedReferenceNames = (
   node: Node,
-  rootPolicy: OxcScopedRootPolicy
+  rootPolicy: OxcScopedRootPolicy,
+  rootStatements: readonly Node[] | undefined
 ): Set<string> => {
   const references = new Set<string>();
-  visitOxcScopedReferences(node, 'full', rootPolicy, (name) =>
-    references.add(name)
+  visitOxcScopedReferences(
+    node,
+    'full',
+    rootPolicy,
+    (name) => references.add(name),
+    rootStatements
   );
 
   return references;
 };
 
-export const collectExternalReferences = (node: Node): Set<string> =>
-  collectScopedReferenceNames(node, 'local');
+/**
+ * `rootStatements` is the statement list that holds `node` when `node` is a
+ * statement of that list (see `visitOxcScopedReferences`).
+ */
+export const collectExternalReferences = (
+  node: Node,
+  rootStatements?: readonly Node[]
+): Set<string> => collectScopedReferenceNames(node, 'local', rootStatements);
 
-export const collectModuleReferences = (node: Node): Set<string> =>
-  collectScopedReferenceNames(node, 'external');
+export const collectModuleReferences = (
+  node: Node,
+  rootStatements?: readonly Node[]
+): Set<string> => collectScopedReferenceNames(node, 'external', rootStatements);
 
 export const getMutatedBinding = (node: Node): string | null => {
   const current = unwrapAliasExpression(node);

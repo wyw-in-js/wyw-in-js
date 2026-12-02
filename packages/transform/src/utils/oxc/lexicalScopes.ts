@@ -15,9 +15,11 @@ export type OxcLexicalScopeKind =
   | 'block'
   | 'catch'
   | 'class-expression'
+  | 'enum-body'
   | 'for'
   | 'function-body'
   | 'function-parameters'
+  | 'module-block'
   | 'program'
   | 'standalone'
   | 'static-block'
@@ -40,11 +42,26 @@ export type EnterOxcLexicalScope<TScope extends OxcLexicalScopeBase<TScope>> = (
   reference: boolean
 ) => void;
 
+// Enum bodies, namespace bodies and `export =` compile to runtime code. A
+// `declare` module and `declare global` stay ambient: they emit nothing.
+const isOxcRuntimeTypescriptNode = (node: Node): boolean => {
+  switch (node.type) {
+    case 'TSEnumDeclaration':
+    case 'TSEnumBody':
+    case 'TSEnumMember':
+    case 'TSExportAssignment':
+    case 'TSModuleBlock':
+    case 'TSParameterProperty':
+      return true;
+    case 'TSModuleDeclaration':
+      return !node.declare && node.kind !== 'global';
+    default:
+      return isOxcTypescriptRuntimeWrapper(node);
+  }
+};
+
 const isOxcTypeOnlyNode = (node: Node): boolean =>
-  (node.type.startsWith('TS') &&
-    node.type !== 'TSEnumDeclaration' &&
-    node.type !== 'TSParameterProperty' &&
-    !isOxcTypescriptRuntimeWrapper(node)) ||
+  (node.type.startsWith('TS') && !isOxcRuntimeTypescriptNode(node)) ||
   node.type.startsWith('JSDoc');
 
 export const isInOxcTypeContext = (ancestors: readonly Node[]): boolean =>
@@ -88,6 +105,9 @@ export const isOxcBindingPosition = (
     case 'ClassDeclaration':
     case 'ClassExpression':
     case 'TSEnumDeclaration':
+    case 'TSEnumMember':
+    case 'TSImportEqualsDeclaration':
+    case 'TSModuleDeclaration':
       return parent.id === node;
     case 'ImportSpecifier':
     case 'ImportDefaultSpecifier':
@@ -218,6 +238,11 @@ const getBoundary = (
       );
     case 'StaticBlock':
       return createBoundary(node, 'static-block', true);
+    case 'TSModuleBlock':
+      // A namespace body compiles to a function: its `var`s stay inside.
+      return createBoundary(node, 'module-block', true);
+    case 'TSEnumBody':
+      return createBoundary(node, 'enum-body');
     case 'CatchClause':
       return createBoundary(node, 'catch');
     case 'ForStatement':

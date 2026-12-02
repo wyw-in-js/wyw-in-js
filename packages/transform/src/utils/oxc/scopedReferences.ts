@@ -4,6 +4,7 @@ import {
   visitOxcLexicalScopes,
   type OxcLexicalScopeBoundary,
 } from './lexicalScopes';
+import { collectOxcEnumMemberNames } from './declarations';
 import { collectOxcPatternIdentifierNames } from './patterns';
 
 export type OxcScopedBindingPolicy = 'full' | 'minimal';
@@ -51,11 +52,17 @@ const nearestFunctionScope = (scope: ReferenceScope): ReferenceScope => {
   return current;
 };
 
+/**
+ * `rootStatements` is the statement list that holds `node`, for a walk that
+ * starts at a statement: it lets an enum body see the members of the other
+ * declarations of the same enum.
+ */
 export const visitOxcScopedReferences = (
   node: Node,
   bindingPolicy: OxcScopedBindingPolicy,
   rootPolicy: OxcScopedRootPolicy,
-  visitor: (name: string, start: number, end: number) => void
+  visitor: (name: string, start: number, end: number) => void,
+  rootStatements?: readonly Node[]
 ): void => {
   const initialScope: ReferenceScope | null =
     node.type === 'Program'
@@ -80,7 +87,7 @@ export const visitOxcScopedReferences = (
       }
       return scope;
     },
-    (current, currentScope, _parent, _ancestors, _runtime, reference) => {
+    (current, currentScope, _parent, ancestors, _runtime, reference) => {
       if (current.type === 'FunctionExpression' && current.id) {
         addPattern(currentScope, current.id);
       }
@@ -99,6 +106,12 @@ export const visitOxcScopedReferences = (
         addPattern(currentScope, current.id);
       } else if (current.type === 'CatchClause') {
         addPattern(currentScope, current.param);
+      } else if (current.type === 'TSEnumBody') {
+        // Enum members exist in the enum body under either policy, the way
+        // parameters exist in a function.
+        collectOxcEnumMemberNames(current, ancestors, rootStatements).forEach(
+          (name) => currentScope.bindings.add(name)
+        );
       }
 
       if (fullBindings) {

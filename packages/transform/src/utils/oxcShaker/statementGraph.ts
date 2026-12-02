@@ -151,7 +151,7 @@ const buildStatementInfo = (
     const exportNames = new Set<string>();
     const bindings = new Set<string>();
     const imports: OxcCollectedImport[] = [];
-    const references = collectModuleReferences(node);
+    const references = collectModuleReferences(node, program.body);
     let sideEffectImport = false;
 
     if (node.type === 'ImportDeclaration') {

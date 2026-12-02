@@ -390,7 +390,7 @@ const collectSnapshotStatements = (
     while (pendingStatementCursor < pendingStatements.length) {
       const statement = pendingStatements[pendingStatementCursor]!;
       pendingStatementCursor += 1;
-      getReferences(statement, ctx.bindingIndex).forEach(
+      getReferences(statement, ctx.bindingIndex, body.body).forEach(
         ({ binding, name }) => {
           if (binding) {
             includeBinding(binding);
@@ -572,12 +572,14 @@ const collectSnapshotStatements = (
   };
 
   selected.forEach((statement) => {
-    getReferences(statement, ctx.bindingIndex).forEach(({ binding, name }) => {
-      if (name === 'arguments') {
-        throw snapshotReplayError();
+    getReferences(statement, ctx.bindingIndex, body.body).forEach(
+      ({ binding, name }) => {
+        if (name === 'arguments') {
+          throw snapshotReplayError();
+        }
+        assertInternalReference(name, binding);
       }
-      assertInternalReference(name, binding);
-    });
+    );
     validateNode(statement);
   });
 

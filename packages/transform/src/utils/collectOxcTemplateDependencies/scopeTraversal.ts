@@ -118,10 +118,22 @@ export const visitOxcScopes = (
   );
 };
 
-export const findReferences = (node: Node): ReferenceIdentifier[] => {
+/**
+ * `rootStatements` is the statement list that holds `node` when the walk
+ * starts at a statement (see `visitOxcScopedReferences`).
+ */
+export const findReferences = (
+  node: Node,
+  rootStatements?: readonly Node[]
+): ReferenceIdentifier[] => {
   const refs = new Map<string, ReferenceIdentifier>();
-  visitOxcScopedReferences(node, 'minimal', 'local', (name, start, end) =>
-    refs.set(`${start}:${end}:${name}`, { end, name, start })
+  visitOxcScopedReferences(
+    node,
+    'minimal',
+    'local',
+    (name, start, end) =>
+      refs.set(`${start}:${end}:${name}`, { end, name, start }),
+    rootStatements
   );
 
   return [...refs.values()];
