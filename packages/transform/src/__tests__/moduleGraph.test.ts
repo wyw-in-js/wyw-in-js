@@ -1,0 +1,274 @@
+import { toCacheKey, toDiskPath, toRequestId } from '../cache/cacheKey';
+import {
+  createDependencySnapshot,
+  type IBaseCachedEntrypoint,
+} from '../cache/cacheTypes';
+import { defineFileScopedStore } from '../cache/fileScopedStore';
+import { LoadedSources } from '../cache/loadedSource';
+import {
+  type EdgeKind,
+  type GraphFacets,
+  ModuleGraph,
+} from '../cache/moduleGraph';
+import { MemoryFileSystem } from './__utils__/memoryFileSystem';
+
+const X = '/p/x.ts';
+const X_INLINE = '/p/x.ts?inline';
+const X_HASH = '/p/x.ts#b';
+const X_TSX = '/p/x.tsx';
+const A = '/p/a.ts';
+const B = '/p/b.ts';
+const C = '/p/c.ts';
+
+type Salt = string | null;
+
+const createGraph = () => {
+  const facets: GraphFacets<IBaseCachedEntrypoint> = {
+    barrelManifests: new Map(),
+    entrypoints: new Map(),
+    exports: new Map(),
+  };
+  const fileSystem = new MemoryFileSystem(
+    Object.fromEntries(
+      [X, X_TSX, A, B, C].map((path) => [path, `// ${path}\n`])
+    )
+  );
+  const loadedSources = new LoadedSources();
+  const publishedEntrypoints = new Set<string>();
+  const graph = new ModuleGraph({
+    facets: () => facets,
+    fileSystem: () => fileSystem,
+    loadedSources: () => loadedSources,
+    publishedEntrypoints: () => publishedEntrypoints,
+  });
+
+  const recordExports = (
+    id: string,
+    edges: Record<string, EdgeKind> = {},
+    salt: Salt = null
+  ) => {
+    const key = toCacheKey(id, salt);
+    facets.exports.set(key, [`exports of ${id}`]);
+    graph.recordFacet(
+      key,
+      'exports',
+      new Map(
+        Object.entries(edges).map(([edge, kind]) => [toRequestId(edge), kind])
+      ),
+      graph.generation()
+    );
+  };
+
+  const isCurrent = (id: string, salt: Salt = null) =>
+    graph.facet({ id: toRequestId(id), salt }, 'exports') !== undefined;
+
+  const change = (path: string) =>
+    graph.fileChanged(toDiskPath(path), 'content');
+
+  return { change, facets, graph, isCurrent, recordExports };
+};
+
+describe('ModuleGraph', () => {
+  it('makes a facet stale when its file or a file of its output edges changes, and current when it is recorded again', () => {
+    const { change, graph, isCurrent, recordExports } = createGraph();
+    recordExports(X);
+    recordExports(A, { [X]: 'output' });
+    recordExports(B, { [A]: 'output' });
+
+    expect([isCurrent(X), isCurrent(A), isCurrent(B)]).toEqual([
+      true,
+      true,
+      true,
+    ]);
+
+    expect(change(X)).toBe(1);
+    expect(graph.changedAt(toDiskPath(X))).toBe(1);
+    expect([isCurrent(X), isCurrent(A), isCurrent(B)]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+
+    recordExports(X);
+    recordExports(A, { [X]: 'output' });
+    recordExports(B, { [A]: 'output' });
+    expect([isCurrent(X), isCurrent(A), isCurrent(B)]).toEqual([
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it('keeps one generation per file, so a change also makes the facets of its ?query and #hash variants stale', () => {
+    const { change, isCurrent, recordExports } = createGraph();
+    [X, X_INLINE, X_HASH, X_TSX].forEach((id) => recordExports(id));
+
+    change(X);
+
+    expect(
+      [X, X_INLINE, X_HASH, X_TSX].map((id) => [id, isCurrent(id)])
+    ).toEqual([
+      [X, false],
+      [X_INLINE, false],
+      [X_HASH, false],
+      [X_TSX, true],
+    ]);
+  });
+
+  it('carries over an invalidation edge only the changes of that one file', () => {
+    const { change, isCurrent, recordExports } = createGraph();
+    recordExports(A, { [B]: 'invalidation' });
+    recordExports(B, { [C]: 'output' });
+
+    change(C);
+    expect([isCurrent(A), isCurrent(B)]).toEqual([true, false]);
+
+    change(B);
+    expect(isCurrent(A)).toBe(false);
+  });
+
+  it('reads the edges of an entrypoint from its imports and from what it only read', () => {
+    const { change, facets, graph } = createGraph();
+    const entrypoint: IBaseCachedEntrypoint = {
+      dependencies: new Map([['./a', { resolved: A }]]),
+      invalidationDependencies: new Map([['./b', { resolved: B }]]),
+    };
+    facets.entrypoints.set(toCacheKey(X, null), entrypoint);
+    graph.recordPublication(toCacheKey(X, null), entrypoint);
+    const current = () =>
+      graph.facet({ id: toRequestId(X), salt: null }, 'entrypoints') ===
+      entrypoint;
+    facets.exports.set(toCacheKey(B, null), ['b']);
+    graph.recordFacet(
+      toCacheKey(B, null),
+      'exports',
+      new Map([[toRequestId(C), 'output']]),
+      graph.generation()
+    );
+
+    expect(current()).toBe(true);
+    change(C);
+    expect(current()).toBe(true);
+    change(A);
+    expect(current()).toBe(false);
+  });
+
+  describe('follows the kept edges of an entrypoint through an output edge', () => {
+    const replacements: [
+      title: string,
+      replacement: IBaseCachedEntrypoint | undefined,
+      expected: boolean,
+    ][] = [
+      ['evicted', undefined, false],
+      [
+        'replaced by an unfinished one',
+        { dependencies: new Map(), isProcessing: true },
+        false,
+      ],
+      ['replaced by a finished one', { dependencies: new Map() }, true],
+    ];
+
+    replacements.forEach(([title, replacement, expected]) => {
+      it(`when it was ${title}`, () => {
+        const { change, facets, graph, isCurrent, recordExports } =
+          createGraph();
+        const key = toCacheKey(B, null);
+        const published: IBaseCachedEntrypoint = {
+          dependencies: new Map([['./c', { resolved: C }]]),
+        };
+        facets.entrypoints.set(key, published);
+        graph.recordPublication(key, published);
+        recordExports(A, { [B]: 'output' });
+
+        graph.recordNodeEdges(key, createDependencySnapshot(published, 0));
+        if (replacement) {
+          facets.entrypoints.set(key, replacement);
+          graph.recordPublication(key, replacement);
+        } else {
+          facets.entrypoints.delete(key);
+        }
+        change(C);
+
+        expect(isCurrent(A)).toBe(expected);
+      });
+    });
+  });
+
+  it('marks an explicit invalidation without a new generation and returns every node of the file under the salt', () => {
+    const { graph, isCurrent, recordExports } = createGraph();
+    [X, X_INLINE, X_TSX].forEach((id) => recordExports(id, {}, 'salt'));
+    recordExports(X_HASH, {}, 'old-salt');
+    const staticFacts = graph.staticFactsOf(
+      defineFileScopedStore<number>('test facts')
+    );
+    staticFacts.set(X_INLINE, 'fact', 1);
+    staticFacts.set(X_TSX, 'fact', 2);
+
+    const nodes = graph.fileChanged(toDiskPath(X), 'explicit', 'salt');
+
+    expect([...nodes].sort()).toEqual([X, X_INLINE]);
+    expect(graph.generation()).toBe(0);
+    expect(graph.changedAt(toDiskPath(X))).toBeUndefined();
+    expect(isCurrent(X, 'salt')).toBe(true);
+    expect(graph.isExplicit(toRequestId(X_HASH))).toBe(true);
+    expect(graph.isExplicit(toRequestId(X_TSX))).toBe(false);
+    expect([
+      staticFacts.get(X, 'fact'),
+      staticFacts.get(X_TSX, 'fact'),
+    ]).toEqual([undefined, 2]);
+  });
+
+  it('keeps an invalidation cursor per request', () => {
+    const { graph } = createGraph();
+
+    graph.markInvalidated(toRequestId('/p/x.ts?a'));
+
+    expect(
+      ['/p/x.ts?a', '/p/x.ts?a', '/p/x.ts?b', '/p/x.ts?b', X_TSX].map((id) =>
+        graph.consumeInvalidation(toRequestId(id))
+      )
+    ).toEqual([true, false, true, false, false]);
+  });
+
+  describe('gives a cycle one answer in any order of questions', () => {
+    const orders: [string, string][] = [
+      [A, B],
+      [B, A],
+    ];
+
+    orders.forEach((order) => {
+      it(`asked ${order.join(' then ')}`, () => {
+        const { change, isCurrent, recordExports } = createGraph();
+        recordExports(A, { [B]: 'output' });
+        recordExports(B, { [A]: 'output', [C]: 'output' });
+
+        const before = Object.fromEntries(
+          order.map((id) => [id, isCurrent(id)])
+        );
+        change(C);
+        const after = Object.fromEntries(
+          order.map((id) => [id, isCurrent(id)])
+        );
+
+        expect(before).toEqual({ [A]: true, [B]: true });
+        expect(after).toEqual({ [A]: false, [B]: false });
+      });
+    });
+  });
+
+  it('forgets facets and edges for a new key salt, but keeps generations and fingerprints', () => {
+    const { change, graph, isCurrent, recordExports } = createGraph();
+    recordExports(A, { [X]: 'output' });
+    graph.recordContentHash(toRequestId(X), 'fs', 'hash of x');
+    change(X);
+    recordExports(A, { [X]: 'output' });
+
+    graph.resetForKeySalt();
+
+    expect(graph.facetDependencies(toCacheKey(A, null))).toEqual(new Set());
+    expect(isCurrent(A)).toBe(false);
+    expect(graph.changedAt(toDiskPath(X))).toBe(1);
+    expect(graph.contentHash(toRequestId(X))).toEqual({ fs: 'hash of x' });
+    expect(graph.fileStat(toRequestId(X))).toBeDefined();
+  });
+});

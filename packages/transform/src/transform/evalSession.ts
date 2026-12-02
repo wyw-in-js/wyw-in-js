@@ -1,7 +1,11 @@
 import { createHash } from 'crypto';
 import path from 'path';
 
-import { canonicalizeForHash, encodeGlobals } from '@wyw-in-js/shared';
+import {
+  canonicalizeForHash,
+  encodeGlobals,
+  isPlainObject,
+} from '@wyw-in-js/shared';
 import type { StrictOptions } from '@wyw-in-js/shared';
 
 import { getEvalBroker } from '../eval/broker';
@@ -39,6 +43,69 @@ const getResolverId = (fn: unknown) => {
   return resolverId;
 };
 
+/**
+ * A JSON value of an option for the eval cache key. Strings, finite numbers,
+ * booleans and null stay as they are; any other value is an array that starts
+ * with its kind. A function is its source text, so that equal options created
+ * anew give the same key; a native or a bound function, whose text does not
+ * tell it apart, is its id. Never throws.
+ */
+const encodeOptionValue = (
+  value: unknown,
+  getFunctionId: (fn: unknown) => unknown,
+  ancestors: readonly object[] = []
+): unknown => {
+  try {
+    switch (typeof value) {
+      case 'string':
+      case 'boolean':
+        return value;
+      case 'number':
+        return Number.isFinite(value) && !Object.is(value, -0)
+          ? value
+          : ['number', Object.is(value, -0) ? '-0' : String(value)];
+      case 'function': {
+        const text = Function.prototype.toString.call(value);
+        return [
+          'function',
+          text.includes('[native code]') ? getFunctionId(value) : text,
+        ];
+      }
+      case 'object':
+        break;
+      default:
+        return [typeof value, String(value)];
+    }
+    if (value === null) return null;
+    if (ancestors.includes(value)) {
+      return ['cycle', ancestors.indexOf(value)];
+    }
+    const nextPath = [...ancestors, value];
+    const encode = (item: unknown) =>
+      encodeOptionValue(item, getFunctionId, nextPath);
+    if (Array.isArray(value)) return ['array', ...Array.from(value, encode)];
+    if (value instanceof RegExp) return ['regexp', String(value)];
+    if (value instanceof Date) return ['date', String(value.getTime())];
+    if (value instanceof Map) {
+      return ['map', ...Array.from(value, ([k, v]) => [encode(k), encode(v)])];
+    }
+    if (value instanceof Set) return ['set', ...Array.from(value, encode)];
+    const record = value as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .sort()
+      .map((key) => [key, encode(record[key])]);
+    return isPlainObject(value)
+      ? ['object', ...entries]
+      : [
+          'instance',
+          encode(Object.getPrototypeOf(value)?.constructor),
+          ...entries,
+        ];
+  } catch {
+    return ['unreadable'];
+  }
+};
+
 export const getEvalCacheKey = (
   pluginOptions: StrictOptions,
   asyncResolveKey: string | undefined,
@@ -71,6 +138,16 @@ export const getEvalCacheKey = (
     extensions: pluginOptions.extensions,
     features: pluginOptions.features,
     root: root ? path.resolve(root) : null,
+    tagResolver: encodeOptionValue(
+      pluginOptions.tagResolver,
+      getOptionFunctionId
+    ),
+    // Not a typed option, yet the options loader keeps it for callers.
+    babelOptions: encodeOptionValue(
+      (pluginOptions as { babelOptions?: unknown }).babelOptions,
+      getOptionFunctionId
+    ),
+    rules: encodeOptionValue(pluginOptions.rules, getOptionFunctionId),
   });
 
   return createHash('sha256').update(payload).digest('hex');

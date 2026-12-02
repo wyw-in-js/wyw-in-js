@@ -96,11 +96,15 @@ const toCssBodies = (cssText: string | undefined): string[] =>
 
 const labelOf = (call: TransformCall): string => call.id ?? call.file;
 
+// One function for every session, so that sessions with equal options share
+// one cache key salt whatever way the salt encodes functions.
+const tagResolver = (source: string, tag: string): string | null =>
+  source === 'test-css-processor' && tag === 'css' ? processorFile : null;
+
 const createPluginOptions = (spec: SessionSpec): Record<string, unknown> => ({
   configFile: false,
   babelOptions: { babelrc: false, configFile: false },
-  tagResolver: (source: string, tag: string) =>
-    source === 'test-css-processor' && tag === 'css' ? processorFile : null,
+  tagResolver,
   ...spec.pluginOptions,
 });
 

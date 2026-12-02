@@ -1,5 +1,7 @@
 import type { Program } from 'oxc-parser';
 
+import type { OxcExportTable } from './oxcExportTable';
+
 export type ImportKind = 'cjs' | 'dynamic' | 'esm';
 
 export type OxcLocal = {
@@ -48,12 +50,14 @@ type ProcessorImportsCacheEntry = {
 };
 
 type ProgramCollectionCache = {
+  exportTable?: OxcExportTable;
   full?: FullCollectionCacheEntry;
   processorImports?: ProcessorImportsCacheEntry;
 };
 
 // Parsed Programs are reused across transform actions. Keep cached results
-// private because the public return types intentionally remain mutable.
+// private because the public return types intentionally remain mutable; the
+// export table is the exception: it is read-only and shared without a copy.
 const collectionByProgram = new WeakMap<Program, ProgramCollectionCache>();
 
 const snapshotImports = (
@@ -120,4 +124,19 @@ export const cacheOxcProcessorImports = (
   cached.processorImports = { code, result };
   collectionByProgram.set(program, cached);
   return snapshotImports(result);
+};
+
+export const getCachedOxcExportTable = (
+  program: Program
+): OxcExportTable | null =>
+  collectionByProgram.get(program)?.exportTable ?? null;
+
+export const cacheOxcExportTable = (
+  program: Program,
+  table: OxcExportTable
+): OxcExportTable => {
+  const cached = collectionByProgram.get(program) ?? {};
+  cached.exportTable = table;
+  collectionByProgram.set(program, cached);
+  return table;
 };

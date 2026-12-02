@@ -15,6 +15,12 @@ import {
 import { CacheFreshness, type PendingUnknownGraph } from './cacheFreshness';
 import { toCacheKey, toRequestId, type RequestId } from './cacheKey';
 import type { IBaseCachedEntrypoint } from './cacheTypes';
+import type { LoadedSources } from './loadedSource';
+import {
+  getTraversalTokenStates,
+  type GraphTraversalTokenState,
+  TraversalTokens,
+} from './traversalTokens';
 
 export interface TransformCacheEpoch {
   readonly owner: TransformCacheCollection<IBaseCachedEntrypoint>;
@@ -35,23 +41,16 @@ export interface CacheRecoveryTransition {
   fail(error: Error): void;
 }
 
-type GraphTraversalTokenState =
-  | {
-      epoch: TransformCacheEpoch;
-      kind: 'epoch';
-      recoveryOwner?: object;
-    }
-  | {
-      kind: 'legacy';
-      owner: TransformCacheCollection<IBaseCachedEntrypoint>;
-      version: number;
-      visited: Set<RequestId>;
-    };
-
+// Until 3.0: the states of the caller's own objects that the deprecated
+// recovery methods bound. One state for every cache, so another cache still
+// names the owner of an object; minted tokens keep theirs in TraversalTokens.
 const graphTraversalTokenStates = new WeakMap<
   object,
   GraphTraversalTokenState
 >();
+
+const getTraversalTokenState = (token: object) =>
+  getTraversalTokenStates(token, graphTraversalTokenStates).get(token);
 
 export abstract class CacheLifecycle<
   TEntrypoint extends IBaseCachedEntrypoint,
@@ -96,10 +95,14 @@ export abstract class CacheLifecycle<
     CacheEpochState
   >();
 
+  private readonly traversalTokens = new TraversalTokens();
+
   protected constructor(
+    loadedSources: LoadedSources,
+    publishedEntrypoints: Set<string>,
     epochOwner?: TransformCacheCollection<IBaseCachedEntrypoint>
   ) {
-    super();
+    super(loadedSources, publishedEntrypoints);
     const self =
       this as unknown as TransformCacheCollection<IBaseCachedEntrypoint>;
     this.epochOwner = (epochOwner ??
@@ -485,28 +488,22 @@ export abstract class CacheLifecycle<
     epoch?: TransformCacheEpoch,
     recoveryOwner?: object
   ): object {
-    const token = {};
+    const { traversalTokens } = this.epochOwner;
     if (epoch === undefined) {
       const owner = this.epochOwnerCache;
-      graphTraversalTokenStates.set(token, {
+      return traversalTokens.mint({
         kind: 'legacy',
         owner,
         version: owner.getLifecycleVersion(),
         visited: new Set(),
       });
-      return token;
     }
     this.assertEpoch(epoch);
-    graphTraversalTokenStates.set(token, {
-      epoch,
-      kind: 'epoch',
-      recoveryOwner,
-    });
-    return token;
+    return traversalTokens.mint({ epoch, kind: 'epoch', recoveryOwner });
   }
 
   public getGraphTraversalTokenError(token: object): Error | null {
-    const state = graphTraversalTokenStates.get(token);
+    const state = getTraversalTokenState(token);
     if (!state) return null;
     if (state.kind === 'epoch') {
       return state.epoch.owner.getEpochError(state.epoch);
@@ -528,7 +525,7 @@ export abstract class CacheLifecycle<
     graphTraversalToken?: object
   ): void {
     const state = graphTraversalToken
-      ? graphTraversalTokenStates.get(graphTraversalToken)
+      ? getTraversalTokenState(graphTraversalToken)
       : undefined;
     if (state?.kind === 'epoch' && state.epoch.owner !== this.epochOwnerCache) {
       throw new Error('[wyw-in-js] Transform cache epoch has a wrong owner');
@@ -554,7 +551,7 @@ export abstract class CacheLifecycle<
     graphTraversalToken?: object
   ): boolean {
     if (!graphTraversalToken) return false;
-    const state = graphTraversalTokenStates.get(graphTraversalToken);
+    const state = getTraversalTokenState(graphTraversalToken);
     if (!state) return false;
     if (state.kind === 'epoch') {
       return (
@@ -625,12 +622,15 @@ export abstract class CacheLifecycle<
     recoveryToken: object
   ): void {
     const id = toRequestId(filename);
-    graphTraversalTokenStates.set(recoveryToken, {
-      kind: 'legacy',
-      owner: this.epochOwnerCache,
-      version: this.getLifecycleVersion(),
-      visited: new Set([id]),
-    });
+    getTraversalTokenStates(recoveryToken, graphTraversalTokenStates).set(
+      recoveryToken,
+      {
+        kind: 'legacy',
+        owner: this.epochOwnerCache,
+        version: this.getLifecycleVersion(),
+        visited: new Set([id]),
+      }
+    );
     const lifecycle = this.epochOwner as unknown as CacheLifecycle<TEntrypoint>;
     lifecycle.legacyPendingUnknownGraphs.set(id, {
       dependencies: new Set(unknownDependencies),
@@ -702,7 +702,7 @@ export abstract class CacheLifecycle<
     recoveryToken: object,
     cause: Error
   ): CacheRecoveryTransition {
-    const tokenState = graphTraversalTokenStates.get(recoveryToken);
+    const tokenState = getTraversalTokenState(recoveryToken);
     if (tokenState?.kind !== 'epoch') {
       if (
         tokenState?.owner !== undefined &&

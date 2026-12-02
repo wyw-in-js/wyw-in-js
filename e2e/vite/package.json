@@ -10,7 +10,7 @@
     "picocolors": "^1.0.0",
     "tsconfig-paths": "^4.2.0",
     "ts-node": "^10.2.9",
-    "vite": "^5.0.9"
+    "vite": "^6.4.6"
   },
   "private": true,
   "scripts": {

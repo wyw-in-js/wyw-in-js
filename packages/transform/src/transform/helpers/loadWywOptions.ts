@@ -204,6 +204,16 @@ export type PartialOptions = Partial<Omit<PluginOptions, 'features'>> & {
 const cache = new WeakMap<Partial<PartialOptions>, StrictOptions>();
 const defaultOverrides = {};
 const nodeModulesRegExp = /[\\/]node_modules[\\/]/;
+// The test of a default rule is a module constant, so that equal options give
+// the same eval cache key.
+const isEsModuleInNodeModules = (filename: string, code: string): boolean => {
+  if (!nodeModulesRegExp.test(filename)) {
+    return false;
+  }
+
+  // If a file contains `export` or `import` keywords, we assume it's an ES-module
+  return /(?:^|\*\/|;|})\s*(?:export|import)[\s{]/m.test(code);
+};
 const evalResolverModes = new Set(['bundler', 'hybrid', 'native', 'custom']);
 const evalStrategies = new Set(['execute', 'hybrid', 'static']);
 const evalRuntimes = new Set(['nodejs']);
@@ -562,14 +572,7 @@ function buildWywOptions(
       },
       {
         // Do not ignore ES-modules
-        test: (filename, code) => {
-          if (!nodeModulesRegExp.test(filename)) {
-            return false;
-          }
-
-          // If a file contains `export` or `import` keywords, we assume it's an ES-module
-          return /(?:^|\*\/|;|})\s*(?:export|import)[\s{]/m.test(code);
-        },
+        test: isEsModuleInNodeModules,
         action: shaker,
       },
     ],

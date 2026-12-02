@@ -8,11 +8,13 @@ import {
   type IBaseCachedEntrypoint,
   isEntrypointGraphIncomplete,
 } from './cache/cacheTypes';
-import {
+import type {
   FileScopedStore,
-  type FileScopedStoreToken,
+  FileScopedStoreToken,
 } from './cache/fileScopedStore';
 import { type CacheFileSystem, nodeFileSystem } from './cache/fileSystem';
+import { LoadedSources } from './cache/loadedSource';
+import type { GraphFacets } from './cache/moduleGraph';
 import type { BarrelManifestCacheEntry } from './transform/barrelManifest.types';
 import type { Entrypoint } from './transform/Entrypoint';
 import type { IEvaluatedEntrypoint } from './transform/EvaluatedEntrypoint';
@@ -58,21 +60,21 @@ export class TransformCacheCollection<
   /** @internal */
   public readonly fileSystem: CacheFileSystem;
 
-  private readonly fileScopedStores = new Map<
-    FileScopedStoreToken<unknown>,
-    FileScopedStore<unknown>
-  >();
-
   constructor(caches: Partial<ICaches<TEntrypoint>> = {}) {
-    super(caches.epochOwner);
+    super(new LoadedSources(), new Set(), caches.epochOwner);
     this.fileSystem =
       caches.fileSystem ?? caches.epochOwner?.fileSystem ?? nodeFileSystem;
     this.barrelManifests = caches.barrelManifests || new Map();
     this.entrypoints = caches.entrypoints || new Map();
+    this.exports = caches.exports || new Map();
     this.entrypoints.forEach((_value, key) =>
       this.publishedEntrypoints.add(key)
     );
-    this.exports = caches.exports || new Map();
+  }
+
+  /** @internal */
+  protected graphFacets(): GraphFacets<TEntrypoint> {
+    return this;
   }
 
   /**
@@ -82,13 +84,7 @@ export class TransformCacheCollection<
   public fileScopedStore<TValue>(
     token: FileScopedStoreToken<TValue>
   ): FileScopedStore<TValue> {
-    let store = this.fileScopedStores.get(token);
-    if (!store) {
-      store = new FileScopedStore();
-      this.fileScopedStores.set(token, store);
-    }
-
-    return store as FileScopedStore<TValue>;
+    return this.graph.staticFactsOf(token);
   }
 
   // Module ids, as the eval runner loads them (with a `?query`), with a runtime
@@ -105,11 +101,6 @@ export class TransformCacheCollection<
   /** @internal */
   public hasRuntimeFallbackMark(id: string): boolean {
     return this.runtimeFallbackMarks.has(id);
-  }
-
-  public invalidateForFile(filename: string): void {
-    super.invalidateForFile(filename);
-    this.fileScopedStores.forEach((store) => store.forgetFile(filename));
   }
 
   protected clearAllCachesForRecovery(): void {

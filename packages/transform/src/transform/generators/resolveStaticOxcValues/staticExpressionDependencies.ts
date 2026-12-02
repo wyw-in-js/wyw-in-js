@@ -11,10 +11,13 @@ import {
   collectCallableMutationHints,
   mutatingMethodNames,
 } from '../../../utils/oxcShaker/callableMutations';
+import {
+  getOxcExportTable,
+  getOxcNamedImport,
+} from '../../../utils/oxcExportTable';
 
 import { collectLocalConstExpressions } from './programAnalysis';
 import {
-  collectImportBindings,
   collectStaticExpressionReferences,
   isSafeLiteral,
   isSafeStaticExpression,
@@ -378,7 +381,7 @@ export const collectStaticExpressionDependencies = (
   target: Extract<ExportTarget, { kind: 'expression' }>,
   options: StaticExpressionOptions = {}
 ): StaticExpressionDependencies | null => {
-  const imports = collectImportBindings(program);
+  const table = getOxcExportTable(program);
   const locals = collectLocalConstExpressions(program);
   const collectedImports = new Map<string, ImportBinding>();
   const referencedNames = new Set<string>();
@@ -439,7 +442,7 @@ export const collectStaticExpressionDependencies = (
     for (const reference of references) {
       referencedNames.add(reference);
 
-      const importBinding = imports.get(reference);
+      const importBinding = getOxcNamedImport(table, reference);
       if (importBinding) {
         collectedImports.set(
           `${importBinding.source}\0${importBinding.imported}\0${importBinding.local}`,

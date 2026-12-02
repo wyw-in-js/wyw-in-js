@@ -12,6 +12,18 @@ type WildcardReexport = {
   source: string;
 };
 
+/**
+ * Thrown by `getExports` when the module, or a module it re-exports through
+ * `export *`, is ignored: its export names are not known.
+ */
+export class IgnoredModuleExportsError extends Error {
+  constructor(filename: string) {
+    super(
+      `[wyw-in-js] ${filename} is ignored, its exports cannot be collected.`
+    );
+  }
+}
+
 export function findExportsInImports(
   entrypoint: Entrypoint,
   imports: IEntrypointDependency[],
@@ -68,9 +80,7 @@ export function* getExports(
   const result: string[] = [];
 
   if (loadedAndParsed.evaluator === 'ignored') {
-    throw new Error(
-      `[wyw-in-js] ${entrypoint.name} is ignored, its exports cannot be collected.`
-    );
+    throw new IgnoredModuleExportsError(entrypoint.name);
   }
 
   const { exports, reexports } = collectOxcExportsAndImports(

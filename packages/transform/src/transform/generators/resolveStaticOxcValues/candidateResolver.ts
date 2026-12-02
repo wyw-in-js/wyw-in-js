@@ -24,7 +24,11 @@ import {
   isRuntimeCallbackExpression,
   parseStaticExpressionSource,
 } from './staticExpression';
-import type { OpaqueRuntimeImportProof, StaticExportResult } from './types';
+import type {
+  OpaqueRuntimeImportProof,
+  StaticExportMemo,
+  StaticExportResult,
+} from './types';
 
 export type CandidateSideEffectProvenance = {
   dependencies: string[];
@@ -35,7 +39,7 @@ function* resolveCandidateImport(
   action: ITransformAction,
   filename: string,
   item: OxcStaticImportReference,
-  memo: Map<string, StaticExportResult | null>
+  memo: StaticExportMemo
 ): SyncScenarioFor<StaticExportResult | null> {
   const staticBindings = getStaticBindings(action);
   let override = lookupStaticBinding(
@@ -81,7 +85,7 @@ export function* resolveCandidateSideEffectProvenance(
   action: ITransformAction,
   candidate: OxcStaticValueCandidate,
   filename: string,
-  memo: Map<string, StaticExportResult | null>
+  memo: StaticExportMemo
 ): SyncScenarioFor<CandidateSideEffectProvenance | null> {
   const dependencies = new Set<string>();
   const importLocals = new Set<string>();
@@ -118,7 +122,7 @@ export function* resolveCandidateValue(
   action: ITransformAction,
   candidate: OxcStaticValueCandidate,
   filename: string,
-  memo: Map<string, StaticExportResult | null>,
+  memo: StaticExportMemo,
   rejections?: Map<string, StaticRejectionDetail>
 ): SyncScenarioFor<StaticExportResult | null> {
   const reject = (
