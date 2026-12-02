@@ -113,7 +113,6 @@ export default function wywInJS({
   const filter = createFilter(include, exclude);
   const graphStates = new WeakMap<object, RollupGraphState>();
   const fallbackCssByGraph = new WeakMap<object, Record<string, string>>();
-  let publicPlugin: Plugin;
 
   // Rollup shallow-copies PluginContext for hooks, but preserves its resolve
   // function within one graph/watch lifecycle. The cache facade is not a safe
@@ -418,8 +417,11 @@ export default function wywInJS({
     return state.session;
   };
 
-  const setCacheKeyFromPlugins = (configuredPlugins: readonly unknown[]) => {
-    const pluginIndex = configuredPlugins.indexOf(publicPlugin);
+  const setCacheKeyFromPlugins = (
+    configuredPlugins: readonly unknown[],
+    self: Plugin
+  ) => {
+    const pluginIndex = configuredPlugins.indexOf(self);
     let occurrence = 0;
     for (let index = 0; index < pluginIndex; index += 1) {
       const configuredPlugin = configuredPlugins[index];
@@ -488,13 +490,16 @@ export default function wywInJS({
       if (containsPromisedPlugin(inputOptions.plugins)) {
         return flattenPromisedPlugins(inputOptions.plugins).then(
           (configuredPlugins) => {
-            setCacheKeyFromPlugins(configuredPlugins);
+            setCacheKeyFromPlugins(configuredPlugins, plugin);
             return inputOptions;
           }
         );
       }
 
-      setCacheKeyFromPlugins(flattenConfiguredPlugins(inputOptions.plugins));
+      setCacheKeyFromPlugins(
+        flattenConfiguredPlugins(inputOptions.plugins),
+        plugin
+      );
       return undefined;
     },
     async buildStart() {
@@ -610,15 +615,5 @@ export default function wywInJS({
     },
   };
 
-  publicPlugin = new Proxy<Plugin>(plugin, {
-    get(target, prop) {
-      return target[prop as keyof Plugin];
-    },
-
-    getOwnPropertyDescriptor(target, prop) {
-      return Object.getOwnPropertyDescriptor(target, prop as keyof Plugin);
-    },
-  });
-
-  return publicPlugin;
+  return plugin;
 }
