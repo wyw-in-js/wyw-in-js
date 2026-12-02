@@ -91,6 +91,22 @@ export class TransformCacheCollection<
     return store as FileScopedStore<TValue>;
   }
 
+  // Module ids, as the eval runner loads them (with a `?query`), with a runtime
+  // fallback at or below them in an evaluation. Their exports are not served
+  // from this cache to the runner. A mark only goes away with the whole
+  // `entrypoints` map, so it outlives every cached exports of its module.
+  private readonly runtimeFallbackMarks = new Set<string>();
+
+  /** @internal Marks modules whose evaluation reached a runtime fallback. */
+  public markRuntimeFallbackModules(ids: readonly string[]): void {
+    ids.forEach((id) => this.runtimeFallbackMarks.add(id));
+  }
+
+  /** @internal */
+  public hasRuntimeFallbackMark(id: string): boolean {
+    return this.runtimeFallbackMarks.has(id);
+  }
+
   public invalidateForFile(filename: string): void {
     super.invalidateForFile(filename);
     this.fileScopedStores.forEach((store) => store.forgetFile(filename));
@@ -110,6 +126,7 @@ export class TransformCacheCollection<
     this.barrelManifests.clear();
     observer.recordCacheClear('entrypoints', reason, this.entrypoints.size);
     this.entrypoints.clear();
+    this.runtimeFallbackMarks.clear();
     this.publicationVersion += 1;
     observer.recordCacheClear('exports', reason, this.exports.size);
     this.exports.clear();
@@ -267,6 +284,7 @@ export class TransformCacheCollection<
     );
     cache.clear();
     if (cacheName === 'entrypoints') {
+      this.runtimeFallbackMarks.clear();
       this.recordEntrypointsCleared();
       this.onEntrypointsCleared();
     }

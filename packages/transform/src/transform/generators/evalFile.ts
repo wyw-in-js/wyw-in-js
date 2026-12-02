@@ -100,6 +100,7 @@ export async function* evalFile(
       ...evaluated.dependencies,
       ...(preevalResult?.executeSideEffectDependencies ?? []),
     ],
+    evalDependencyResolutions: evaluated.dependencyResolutions,
     evalValues: evaluated.values,
     filename,
     strategy,

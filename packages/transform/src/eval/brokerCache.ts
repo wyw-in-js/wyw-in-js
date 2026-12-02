@@ -216,6 +216,10 @@ export const getSerializableStaticImportKeys = (
   request?: string | null,
   importerId?: string | null
 ): string[] | null => {
+  // The runner evaluates a module with a runtime fallback at or below it
+  // again, so that it records those fallbacks itself.
+  if (services.cache.hasRuntimeFallbackMark(id)) return null;
+
   const isStaticImportLoad = Boolean(request && importerId);
   const requestedExports = requiredOnly.includes('*')
     ? null

@@ -17,7 +17,7 @@ import {
 
 import { TransformCacheCollection, type TransformCacheEpoch } from '../cache';
 import type { EvalObserver } from '../telemetry/observer';
-import type { ParentEntrypoint } from '../types';
+import type { DependencyResolution, ParentEntrypoint } from '../types';
 import type { Entrypoint } from '../transform/Entrypoint';
 import type { IEvaluatedEntrypoint } from '../transform/EvaluatedEntrypoint';
 import { loadAndParse } from '../transform/Entrypoint.helpers';
@@ -137,17 +137,28 @@ export type ActiveEvalRequest = {
 export type EvaluateResult = {
   values: Map<string, unknown> | null;
   dependencies: string[];
+  /** Pairs for root specifiers that only runtime fallbacks resolved. */
+  dependencyResolutions?: DependencyResolution[];
   publication: EntrypointPublication;
 };
 
 export const createEvaluateResult = (
   values: Map<string, unknown> | null,
-  dependencies: string[],
+  {
+    dependencies,
+    dependencyResolutions = [],
+  }: Pick<EvaluateResult, 'dependencies' | 'dependencyResolutions'>,
   publication: EntrypointPublication
 ): EvaluateResult =>
-  Object.defineProperty({ values, dependencies }, 'publication', {
-    value: publication,
-  }) as EvaluateResult;
+  Object.defineProperty(
+    {
+      values,
+      dependencies,
+      ...(dependencyResolutions.length ? { dependencyResolutions } : {}),
+    },
+    'publication',
+    { value: publication }
+  ) as EvaluateResult;
 
 export const bindServicesToEpoch = (
   services: Services,

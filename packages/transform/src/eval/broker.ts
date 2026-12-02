@@ -11,7 +11,6 @@ import {
   createWriteQueue,
   deserializeError,
   deserializeValue,
-  isBuiltinSpecifier,
   isFeatureEnabled,
   serializeError,
   stripQueryAndHash,
@@ -135,7 +134,6 @@ import {
   getWarnedSlowImports,
   getWarnedUnknownImports,
   isEvalTimeoutError,
-  isVirtualSpecifier,
   isWarningEnabled,
   loadByImportLoaders,
   toResolveCacheEntry,
@@ -246,8 +244,6 @@ export class EvalBroker {
   // entrypoint project-wide. Cleared whenever the runner is killed or
   // respawned (mirrors loadMirror).
   private readonly sessionLinkGraph = new Set<string>();
-
-  private readonly runtimeDependenciesByModule = new Map<string, Set<string>>();
 
   private readonly emittedDependencies = new Set<string>();
 
@@ -695,6 +691,9 @@ export class EvalBroker {
         });
       }
       assertEvaluationCurrent();
+      activeServices.cache.markRuntimeFallbackModules(
+        payload.runtimeFallbackModules ?? []
+      );
 
       const publishedRoot =
         payload.modules && expectedModuleEntrypoints
@@ -715,7 +714,7 @@ export class EvalBroker {
       }
 
       if (!payload.values) {
-        return createEvaluateResult(null, [], publishedRoot);
+        return createEvaluateResult(null, { dependencies: [] }, publishedRoot);
       }
 
       const values = new Map<string, unknown>();
@@ -723,11 +722,11 @@ export class EvalBroker {
         values.set(key, deserializeValue(serialized));
       });
 
-      return createEvaluateResult(
-        values,
-        this.collectEntrypointDependencies(entrypoint.name),
-        publishedRoot
+      const collected = this.collectEntrypointDependencies(
+        entrypoint.name,
+        payload.runtimeDependencies
       );
+      return createEvaluateResult(values, collected, publishedRoot);
     } catch (error) {
       // A failed EVAL can leave arbitrary async work running in its VM. Stop
       // that child so no continuation can mutate the next semantic session.
@@ -829,7 +828,6 @@ export class EvalBroker {
     // epoch and must not block a fresh LOAD for the next entrypoint. The old
     // task's identity-checked finally cannot remove a newer replacement.
     this.loadInFlight.clear();
-    this.runtimeDependenciesByModule.clear();
     this.emittedDependencies.clear();
     this.importsByModule.clear();
     this.onlyByModule.clear();
@@ -853,7 +851,6 @@ export class EvalBroker {
     this.resolveInFlight.clear();
     this.importsByModule.clear();
     this.onlyByModule.clear();
-    this.runtimeDependenciesByModule.clear();
     this.emittedDependencies.clear();
     this.loadMirror.clear();
     this.sessionLinkGraph.clear();
@@ -1043,7 +1040,6 @@ export class EvalBroker {
     this.loadedModuleEntrypoints.clear();
     this.importsByModule.clear();
     this.onlyByModule.clear();
-    this.runtimeDependenciesByModule.clear();
     this.emittedDependencies.clear();
     this.loadMirror.clear();
     this.pendingModuleResets.clear();
@@ -1797,9 +1793,6 @@ export class EvalBroker {
   }
 
   private handleWarn(warning: RunnerWarning) {
-    if (warning.importer && warning.specifier) {
-      this.trackRuntimeDependency(warning.importer, warning.specifier);
-    }
     // The public EvalWarning of the 2.x line does not list every runner code.
     emitEvalWarning(this.currentServices, warning as EvalWarning);
   }
@@ -2076,17 +2069,6 @@ export class EvalBroker {
     });
   }
 
-  private trackRuntimeDependency(importerId: string, specifier: string) {
-    if (isBuiltinSpecifier(specifier) || isVirtualSpecifier(specifier)) {
-      return;
-    }
-
-    const dependencies =
-      this.runtimeDependenciesByModule.get(importerId) ?? new Set<string>();
-    dependencies.add(specifier);
-    this.runtimeDependenciesByModule.set(importerId, dependencies);
-  }
-
   private trackImporterDependency(
     importerId: string,
     source: string,
@@ -2125,11 +2107,14 @@ export class EvalBroker {
     });
   }
 
-  private collectEntrypointDependencies(entrypointId: string): string[] {
+  private collectEntrypointDependencies(
+    entrypointId: string,
+    runtimeDependencies: EvalResultPayload['runtimeDependencies']
+  ) {
     const { cache } = this.currentServices;
     return collectEvalDependencies(
       entrypointId,
-      this.runtimeDependenciesByModule.get(entrypointId) ?? [],
+      runtimeDependencies ?? [],
       (id) =>
         cache.get('entrypoints', id) as
           | { dependencies?: Map<string, { resolved: string | null }> }

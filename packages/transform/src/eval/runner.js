@@ -178,15 +178,21 @@ const toVersionedModuleIdentifier = (id, hash) => {
 // a normal session transition into an unhandled rejection.
 const abandonStaleSession = () => new Promise(() => {});
 
-const buildPreamble = (id) =>
+// `exports` and `module` are shared by every variant of a module file;
+// `require` and the dynamic import belong to the variant, so that each runtime
+// fallback is recorded on the variant that reached it.
+const buildPreamble = (id, vid) =>
   [
     `const __wyw_module = __wyw_getModule(${JSON.stringify(id)});`,
+    `const __wyw_variant = __wyw_getVariant(${JSON.stringify(
+      id
+    )}, ${JSON.stringify(vid)});`,
     `let exports = __wyw_module.exports;`,
     `const module = __wyw_module.module;`,
-    `const require = __wyw_module.require;`,
+    `const require = __wyw_variant.require;`,
     `const __filename = __wyw_module.filename;`,
     `const __dirname = __wyw_module.dirname;`,
-    `const __wyw_dynamic_import = __wyw_module.dynamicImport;`,
+    `const __wyw_dynamic_import = __wyw_variant.dynamicImport;`,
     ``,
   ].join('\n');
 
@@ -621,6 +627,57 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
   // same exports the broker already has cached.
   const sentNamespaceIdentifiers = new Map();
 
+  // The state of each module variant, keyed by the identifier of its
+  // SourceTextModule (the LOAD id with the hash of the variant): the LOAD id,
+  // its own require and dynamic import, the runtime fallbacks it reached and
+  // the identifiers of the modules it linked or imported. variantsByModule
+  // lists the variants of each LOAD id, so that a module reset drops them with
+  // the module.
+  const variantStates = new Map();
+  const variantsByModule = new Map();
+  // Synthetic modules that a runtime fallback loaded, with the file it loaded
+  // (null when only a bare id is known).
+  const fallbackModules = new WeakMap();
+
+  const ensureVariantState = (id, vid) => {
+    let variant = variantStates.get(vid);
+    if (variant) return variant;
+
+    variant = {
+      edges: new Set(),
+      functions: null,
+      moduleId: id,
+      records: new Map(),
+    };
+    variantStates.set(vid, variant);
+    let vids = variantsByModule.get(id);
+    if (!vids) {
+      vids = new Set();
+      variantsByModule.set(id, vids);
+    }
+    vids.add(vid);
+    return variant;
+  };
+
+  const dropVariantStates = (id) => {
+    variantsByModule.get(id)?.forEach((vid) => variantStates.delete(vid));
+    variantsByModule.delete(id);
+  };
+
+  // A variant records each runtime dependency once per kind, specifier and
+  // file. The kind is 'fallback' for a runtime fallback and 'dynamic-import'
+  // for an executed dynamic import, which is no fallback by itself.
+  const addRuntimeRecord = (variant, kind, specifier, resolved) => {
+    const key = `${kind}\0${specifier}\0${resolved ?? ''}`;
+    if (variant.records.has(key)) return;
+    variant.records.set(key, {
+      kind,
+      importer: variant.moduleId,
+      specifier,
+      resolved: resolved ?? null,
+    });
+  };
+
   const resetModuleState = () => {
     moduleCache.clear();
     moduleHashes.clear();
@@ -635,6 +692,8 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     resolveInFlight.clear();
     resolveCache.clear();
     sentNamespaceIdentifiers.clear();
+    variantStates.clear();
+    variantsByModule.clear();
   };
 
   const resetSingleModuleState = (id, cachedModule = moduleCache.get(id)) => {
@@ -653,6 +712,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     moduleVariants.delete(id);
     moduleLastVariant.delete(id);
     sentNamespaceIdentifiers.delete(id);
+    dropVariantStates(id);
   };
 
   // Stronger reset for error paths: clears moduleOnly too and records the id so
@@ -684,6 +744,9 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
           linkPromises.delete(oldest);
         }
         variants.delete(oldestHash);
+        const oldestVid = toVersionedModuleIdentifier(id, oldestHash);
+        variantStates.delete(oldestVid);
+        variantsByModule.get(id)?.delete(oldestVid);
       }
     }
   };
@@ -829,7 +892,9 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     });
   };
 
-  const createRequireFn = (importer) => {
+  // onFallback(specifier, file) hears of every runtime fallback that the policy
+  // let through, before it loads; the file is the mock target for a mock.
+  const createRequireFn = (importer, onFallback = NOOP) => {
     const importerFile = stripQueryAndHash(importer);
     const nodeRequire = createRequire(pathToFileURL(importerFile).href);
 
@@ -931,6 +996,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
           override,
           mockTarget: override?.mock ? finalResolved : null,
         });
+        onFallback(specifier, finalResolved);
 
         return nodeRequire(finalResolved);
       } finally {
@@ -1017,7 +1083,12 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     const task = (async () => {
       const start = Date.now();
       debug('external:start', { specifier, resolvedId, importer });
-      const requireFn = createRequireFn(importer);
+      // Set when a branch that checks the eval.require policy loads the module:
+      // the module then stands for a runtime fallback of whoever imports it.
+      let fallbackFile;
+      const requireFn = createRequireFn(importer, (_specifier, file) => {
+        fallbackFile = file;
+      });
       const resolvedFile = resolvedId ? stripQueryAndHash(resolvedId) : null;
       const importTarget =
         resolvedFile && path.isAbsolute(resolvedFile)
@@ -1061,6 +1132,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
             specifier,
             kind
           );
+          fallbackFile = resolvedImport.resolvedFile;
           value = unwrapCjsNamespace(
             await import(resolvedImport.target),
             resolvedImport.resolvedFile
@@ -1125,6 +1197,9 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       if (!isSessionActive(sessionId)) return abandonStaleSession();
 
       const module = createSyntheticModule(cacheId, toSyntheticExports(value));
+      if (fallbackFile !== undefined) {
+        fallbackModules.set(module, fallbackFile);
+      }
       debug('external:done', {
         specifier,
         resolvedId,
@@ -1234,12 +1309,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     return linking;
   };
 
-  resolveModule = async (
-    specifier,
-    importer,
-    kind,
-    sessionId = activeSessionId
-  ) => {
+  const resolveModuleOfFile = async (specifier, importer, kind, sessionId) => {
     if (!isSessionActive(sessionId)) return abandonStaleSession();
     const importerId = toSourceModuleId(importer);
     if (env.WYW_DEBUG_EVAL_RESOLVE) {
@@ -1389,6 +1459,38 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
         resolveInFlight.delete(key);
       }
     }
+  };
+
+  // Resolution does not depend on the variant of the importer, so it is
+  // cached per file; the edge it makes belongs to the importing variant:
+  // `importer` is the identifier of the importing module (or of the variant
+  // whose dynamic import asked).
+  resolveModule = async (
+    specifier,
+    importer,
+    kind,
+    sessionId = activeSessionId
+  ) => {
+    const module = await resolveModuleOfFile(
+      specifier,
+      importer,
+      kind,
+      sessionId
+    );
+    const variant = variantStates.get(String(importer));
+    if (variant) {
+      if (fallbackModules.has(module)) {
+        addRuntimeRecord(
+          variant,
+          'fallback',
+          specifier,
+          fallbackModules.get(module)
+        );
+      } else if (module instanceof vm.SourceTextModule) {
+        variant.edges.add(module.identifier);
+      }
+    }
+    return module;
   };
 
   const loadModuleUnqueued = async (
@@ -1545,11 +1647,13 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
         resetSingleModuleState(id, cached);
       }
 
+      const vid = toVersionedModuleIdentifier(id, loaded.hash);
+      ensureVariantState(id, vid);
       const module = new vm.SourceTextModule(
-        `${buildPreamble(id)}${loaded.code ?? ''}`,
+        `${buildPreamble(id, vid)}${loaded.code ?? ''}`,
         {
           context: state.context,
-          identifier: toVersionedModuleIdentifier(id, loaded.hash),
+          identifier: vid,
           initializeImportMeta(meta, targetModule) {
             const identifier =
               typeof targetModule.identifier === 'string'
@@ -1624,7 +1728,10 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     }
   };
 
-  const createDynamicImportFn = (importer, sessionRef) => {
+  // `vid` is the identifier of the importing variant, which resolveModule
+  // records the edge on; warnings name the module by its LOAD id. onExecute
+  // hears of every import with a string specifier, before it resolves.
+  const createDynamicImportFn = (vid, sessionRef, importer, onExecute) => {
     return async (specifier) => {
       const sessionId = sessionRef.id;
       if (typeof specifier !== 'string') {
@@ -1652,10 +1759,11 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
         importer,
         specifier,
       });
+      onExecute(specifier);
 
       const resolved = await resolveModule(
         specifier,
-        importer,
+        vid,
         'dynamic-import',
         sessionId
       );
@@ -1680,7 +1788,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     };
   };
 
-  const getModuleData = (id, sessionRef = activeSessionRef) => {
+  const getModuleData = (id) => {
     const cached = moduleData.get(id);
     if (cached) return cached;
 
@@ -1690,14 +1798,78 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     const data = {
       exports: exportsValue,
       module: moduleObj,
-      require: createRequireFn(id),
       filename,
       dirname: path.dirname(filename),
-      dynamicImport: createDynamicImportFn(id, sessionRef),
     };
 
     moduleData.set(id, data);
     return data;
+  };
+
+  // The require and the dynamic import of one variant of module `id`. A
+  // require() fallback and an executed dynamic import are recorded on the
+  // variant.
+  const getVariantFunctions = (id, vid, sessionRef) => {
+    const variant = ensureVariantState(id, vid);
+    if (!variant.functions) {
+      variant.functions = {
+        require: createRequireFn(vid, (specifier, file) =>
+          addRuntimeRecord(variant, 'fallback', specifier, file)
+        ),
+        dynamicImport: createDynamicImportFn(vid, sessionRef, id, (specifier) =>
+          addRuntimeRecord(variant, 'dynamic-import', specifier, null)
+        ),
+      };
+    }
+    return variant.functions;
+  };
+
+  // Walks the linked graph of `rootIdentifier` over the edges of its variants,
+  // modules reused from earlier evaluations included. Returns the runtime
+  // records of every variant on the way, and the LOAD ids of the modules that
+  // have a fallback at or below them.
+  const collectRuntimeFallbacks = (rootIdentifier) => {
+    const visited = new Map();
+    const queue = [rootIdentifier];
+    for (let index = 0; index < queue.length; index += 1) {
+      const vid = queue[index];
+      const variant = visited.has(vid) ? undefined : variantStates.get(vid);
+      if (variant) {
+        visited.set(vid, variant);
+        variant.edges.forEach((edge) => queue.push(edge));
+      }
+    }
+
+    const importers = new Map();
+    const runtimeDependencies = [];
+    const marked = [];
+    visited.forEach((variant, vid) => {
+      variant.edges.forEach((edge) => {
+        if (!visited.has(edge)) return;
+        if (!importers.has(edge)) importers.set(edge, []);
+        importers.get(edge).push(vid);
+      });
+      let hasFallback = false;
+      variant.records.forEach((record) => {
+        runtimeDependencies.push(record);
+        if (record.kind === 'fallback') hasFallback = true;
+      });
+      if (hasFallback) marked.push(vid);
+    });
+
+    const markedSet = new Set(marked);
+    for (let index = 0; index < marked.length; index += 1) {
+      importers.get(marked[index])?.forEach((importer) => {
+        if (markedSet.has(importer)) return;
+        markedSet.add(importer);
+        marked.push(importer);
+      });
+    }
+
+    const runtimeFallbackModules = Array.from(
+      new Set(marked.map((vid) => visited.get(vid).moduleId))
+    );
+    return { runtimeDependencies, runtimeFallbackModules };
   };
 
   const collectModuleExports = () => {
@@ -1794,17 +1966,8 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     return { debugEvalFiles, modules: exportsByModule };
   };
 
-  async function evaluateEntrypoint(id) {
-    const sessionId = activeSessionId;
-    const evalStart = Date.now();
-    debug('eval:start', id);
-    const module = await loadModule(id, id, id, sessionId);
-    debug('eval:loaded', { id, durationMs: Date.now() - evalStart });
-    await linkModule(module, sessionId);
-    debug('eval:linked', { id, durationMs: Date.now() - evalStart });
-    await module.evaluate();
-    debug('eval:evaluated', { id, durationMs: Date.now() - evalStart });
-
+  // The values of `__wywPreval` of the evaluated module.
+  const getPrevalValues = (id, module) => {
     const data = getModuleData(id);
     const exportsValue = data.module.exports;
     const hasPrevalExport =
@@ -1814,19 +1977,12 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     const { namespace } = module;
     const hasPrevalNamespace =
       namespace && typeof namespace === 'object' && '__wywPreval' in namespace;
-
-    const { debugEvalFiles, modules } = collectModuleExports();
-
-    if (!hasPrevalExport && !hasPrevalNamespace) {
-      return { debugEvalFiles, values: null, modules };
-    }
+    if (!hasPrevalExport && !hasPrevalNamespace) return null;
 
     const preval = hasPrevalExport
       ? exportsValue.__wywPreval
       : namespace.__wywPreval;
-    if (!preval || typeof preval !== 'object') {
-      return { debugEvalFiles, values: null, modules };
-    }
+    if (!preval || typeof preval !== 'object') return null;
 
     const values = {};
     const debugPreval = state.debugEvalFiles ? {} : undefined;
@@ -1846,6 +2002,26 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       }
     });
 
+    return { debugPreval, values };
+  };
+
+  async function evaluateEntrypoint(id) {
+    const sessionId = activeSessionId;
+    const evalStart = Date.now();
+    debug('eval:start', id);
+    const module = await loadModule(id, id, id, sessionId);
+    debug('eval:loaded', { id, durationMs: Date.now() - evalStart });
+    await linkModule(module, sessionId);
+    debug('eval:linked', { id, durationMs: Date.now() - evalStart });
+    await module.evaluate();
+    debug('eval:evaluated', { id, durationMs: Date.now() - evalStart });
+
+    const { debugEvalFiles, modules } = collectModuleExports();
+    const preval = getPrevalValues(id, module);
+    // After the values: a lazy value of `__wywPreval` may reach a fallback.
+    const fallbacks = collectRuntimeFallbacks(module.identifier);
+
+    const debugPreval = preval?.debugPreval;
     if (debugEvalFiles && debugPreval && Object.keys(debugPreval).length) {
       debugEvalFiles[id] = {
         ...(debugEvalFiles[id] ?? {}),
@@ -1853,7 +2029,12 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       };
     }
 
-    return { debugEvalFiles, values, modules };
+    return {
+      ...fallbacks,
+      debugEvalFiles,
+      modules,
+      values: preval?.values ?? null,
+    };
   }
 
   const handleMessage = async (message) => {
@@ -1936,8 +2117,9 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
               __dirname: path.dirname(nextEntrypoint),
               __filename: nextEntrypoint,
               ...nextEvalOptions.globals,
-              __wyw_getModule: (moduleId) =>
-                getModuleData(moduleId, activeSessionRef),
+              __wyw_getModule: getModuleData,
+              __wyw_getVariant: (moduleId, vid) =>
+                getVariantFunctions(moduleId, vid, activeSessionRef),
             });
             state.globalsSignature = nextGlobalsSignature;
             debug('init:reuse', Date.now() - initStart);
@@ -1963,8 +2145,9 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
             state.features,
             {
               ...state.evalOptions.globals,
-              __wyw_getModule: (moduleId) =>
-                getModuleData(moduleId, nextSessionRef),
+              __wyw_getModule: getModuleData,
+              __wyw_getVariant: (moduleId, vid) =>
+                getVariantFunctions(moduleId, vid, nextSessionRef),
             }
           );
           if (!isSessionActive(initSessionId)) {
@@ -1994,9 +2177,13 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       case 'EVAL': {
         evictedThisSession.clear();
         try {
-          const { debugEvalFiles, values, modules } = await evaluateEntrypoint(
-            message.payload.id
-          );
+          const {
+            debugEvalFiles,
+            values,
+            modules,
+            runtimeDependencies,
+            runtimeFallbackModules,
+          } = await evaluateEntrypoint(message.payload.id);
           send({
             type: 'EVAL_RESULT',
             id: message.id,
@@ -2005,6 +2192,8 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
               values,
               modules,
               evictedIds: Array.from(evictedThisSession),
+              runtimeDependencies,
+              runtimeFallbackModules,
             },
           });
         } catch (error) {
