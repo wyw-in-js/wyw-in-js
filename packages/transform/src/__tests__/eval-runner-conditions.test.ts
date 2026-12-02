@@ -194,9 +194,9 @@ describe('eval runner conditionNames', () => {
       expect(await requireInEval(CUSTOM, 'cond-pkg/src/util')).toBe('src-util');
     });
 
-    it('does not retry extensions for explicit extensions', async () => {
+    it('finds a doubled extension under a conditional subpath, as the broker does', async () => {
       expect(await requireInEval(CUSTOM, 'cond-pkg/src/gone.js')).toBe(
-        'error:MODULE_NOT_FOUND'
+        'guessed-extension'
       );
     });
 
