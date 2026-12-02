@@ -9,10 +9,10 @@
  * their lifetimes differ; import overrides are applied by the consumer after
  * its memo with `applyImportOverride` from `utils/importOverrides`.
  */
-import fs from 'fs';
 import path from 'path';
 
 import {
+  normalizeResolvedId,
   stripQueryAndHash,
   type EvalOptionsV2,
   type EvalRequireMode,
@@ -107,12 +107,6 @@ export type ResolvePolicySettings = {
   trace?: ResolveTrace;
 };
 
-export type NormalizeContext = {
-  extensions: readonly string[];
-  native: NativeResolverAdapter;
-  trace?: ResolveTrace;
-};
-
 export const isVirtualModuleId = (id: string): boolean =>
   id.startsWith('/@') || id.startsWith('virtual:') || id.startsWith('\0');
 
@@ -121,66 +115,10 @@ export const classifyResolvedId = (id: string): 'file' | 'virtual' => {
   return path.isAbsolute(stripQueryAndHash(id)) ? 'file' : 'virtual';
 };
 
-/**
- * Turns an extensionless id into a file on disk: probes the configured
- * extensions and index files next to it, then asks the native resolver.
- * Ids that already have an extension, and package ids, are kept as is.
- */
-export function normalizeResolvedId(
-  resolvedId: string,
-  request: NativeResolveRequest,
-  { extensions, native, trace }: NormalizeContext
-): string {
-  const { importer, kind, specifier } = request;
-  const stripped = stripQueryAndHash(resolvedId);
-  if (!stripped) return resolvedId;
-  if (path.extname(stripped)) return resolvedId;
-
-  const isFileSpecifier =
-    specifier.startsWith('.') || path.isAbsolute(specifier);
-  if (!isFileSpecifier && !path.isAbsolute(stripped)) {
-    return resolvedId;
-  }
-
-  let candidate = stripped;
-  if (!path.isAbsolute(candidate)) {
-    if (!importer) {
-      return resolvedId;
-    }
-    const importerFile = stripQueryAndHash(importer);
-    candidate = path.resolve(path.dirname(importerFile), candidate);
-  }
-
-  const suffix = resolvedId.slice(stripped.length);
-  for (const ext of extensions) {
-    const fileCandidate = `${candidate}${ext}`;
-    if (fs.existsSync(fileCandidate)) {
-      return `${fileCandidate}${suffix}`;
-    }
-
-    const indexCandidate = path.join(candidate, `index${ext}`);
-    if (fs.existsSync(indexCandidate)) {
-      return `${indexCandidate}${suffix}`;
-    }
-  }
-
-  if (importer) {
-    try {
-      const resolved = native({
-        importer: stripQueryAndHash(importer),
-        kind,
-        specifier: resolvedId,
-      });
-      if (resolved && resolved !== stripped) {
-        return resolved;
-      }
-    } catch (error) {
-      trace?.(request, { error, step: 'normalize-miss' });
-    }
-  }
-
-  return resolvedId;
-}
+// Eval-phase normalization lives in `@wyw-in-js/shared`, where the eval runner
+// takes it from too.
+export { normalizeResolvedId } from '@wyw-in-js/shared';
+export type { NormalizeContext } from '@wyw-in-js/shared';
 
 const nativeFailureDuringEval = (
   { importer, specifier }: NativeResolveRequest,

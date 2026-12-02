@@ -43,6 +43,11 @@ export type {
   NativeResolverOptions,
   NativeResolverParams,
 } from './eval/nativeResolver';
+export { normalizeResolvedId } from './eval/normalizeResolvedId';
+export type {
+  NormalizeContext,
+  NormalizeRequest,
+} from './eval/normalizeResolvedId';
 export { deserializeError, serializeError } from './eval/serializeError';
 export type { SerializedError } from './eval/serializeError';
 export {
