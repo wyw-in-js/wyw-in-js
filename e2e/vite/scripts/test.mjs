@@ -402,6 +402,44 @@ async function runSsrTypeofCheckCase() {
   }
 }
 
+// A catch parameter and a block-level `var` named after a browser global are
+// local bindings: the removal of browser code must leave their reads to them.
+async function runPreevalLocalScopesCase() {
+  const outDir = path.resolve(PKG_DIR, 'dist-preeval-local-scopes');
+
+  try {
+    await fs.rm(outDir, { recursive: true, force: true });
+    await build({
+      build: {
+        cssMinify: false,
+        outDir,
+        rollupOptions: {
+          input: path.resolve(PKG_DIR, 'src/preeval-local-scopes/index.js'),
+        },
+      },
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [wyw()],
+      root: PKG_DIR,
+    });
+
+    const cssFile = await findFileMatching(outDir, (filePath) =>
+      filePath.endsWith('.css')
+    );
+    const css = normalizeLineEndings(await fs.readFile(cssFile, 'utf-8'));
+    for (const declaration of [
+      /--catch-window:\s*12px/,
+      /--hoisted-window:\s*14px/,
+    ]) {
+      if (!declaration.test(css)) {
+        throw new Error(`Expected ${declaration} in the CSS, got:\n${css}`);
+      }
+    }
+  } finally {
+    await fs.rm(outDir, { recursive: true, force: true });
+  }
+}
+
 // Only some names of one destructuring declaration are consumed by the
 // template; the module must still run, with the rest of them defined.
 async function runPartiallyUsedDestructuringCase() {
@@ -811,6 +849,9 @@ const main = async () => {
 
   console.log(colors.blue('Running case:'), 'ssrTypeofCheck');
   await runSsrTypeofCheckCase();
+
+  console.log(colors.blue('Running case:'), 'preevalLocalScopes');
+  await runPreevalLocalScopesCase();
 
   console.log(colors.blue('Running case:'), 'partiallyUsedDestructuring');
   await runPartiallyUsedDestructuringCase();
