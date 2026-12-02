@@ -15,40 +15,39 @@ import {
 } from 'oxc-transform';
 
 import type {
+  HostSession,
+  HostWarning,
   ParallelTransformsOption,
   PluginOptions,
   Preprocessor,
   IFileReporterOptions,
-  Result,
-  WYWTransformDiagnostic,
 } from '@wyw-in-js/transform';
 import {
-  createParallelTransforms,
-  disposeEvalBroker,
+  createHostEngine,
+  createHostSession,
   slugify,
-  transform,
-  TransformCacheCollection,
   createFileReporter,
   loadWywOptions,
 } from '@wyw-in-js/transform';
-import {
-  asyncResolverFactory,
-  mergeOxcResolverAlias,
-  toNativeResolverAlias,
-} from '@wyw-in-js/shared';
+import { asyncResolverFactory } from '@wyw-in-js/shared';
 
-// The text of a processor diagnostic, as the CLI prints it.
-const formatTransformDiagnostic = (diagnostic: WYWTransformDiagnostic) => {
-  const location = diagnostic.start
-    ? `${diagnostic.filename}:${diagnostic.start.line}:${
-        diagnostic.start.column + 1
-      }`
-    : diagnostic.filename;
+// The text of a warning: a processor diagnostic as the CLI prints it.
+const formatWarning = (warning: HostWarning): string => {
+  if (warning.source === 'pipeline') return warning.message;
+
+  const location = warning.start
+    ? `${warning.filename}:${warning.start.line}:${warning.start.column + 1}`
+    : warning.filename;
 
   return [
-    `[wyw-in-js] ${diagnostic.severity} [${diagnostic.category}] ${diagnostic.message}`,
-    `  at ${location} (${diagnostic.displayName})`,
+    `[wyw-in-js] ${warning.severity} [${warning.category}] ${warning.message}`,
+    `  at ${location} (${warning.displayName})`,
   ].join('\n');
+};
+
+const printWarning = (warning: HostWarning): void => {
+  // eslint-disable-next-line no-console
+  console.warn(formatWarning(warning));
 };
 
 type EsbuildPluginOptions = {
@@ -72,55 +71,9 @@ const supportedFilterFlags = new Set(['i', 'm', 's']);
 
 const nodeModulesRegex = /^(?:.*[\\/])?node_modules(?:[\\/].*)?$/;
 
-type AsyncResolve = (
-  what: string,
-  importer: string,
-  stack: string[]
-) => Promise<string | null>;
-
-const toWatchFile = (id: string | null | undefined): string | null => {
-  if (!id) return null;
-
-  const [file] = id.split('?', 1);
-  return isAbsolute(file) && !nodeModulesRegex.test(file) ? file : null;
-};
-
-/**
- * Files outside `node_modules` whose edits must reload `importer`.
- * `Result.dependencies` lists the root's own imports by specifier, with the
- * resolution the transform used in `dependencyResolutions`, and the modules
- * behind them by absolute path. Specifiers without a recorded resolution go
- * through the esbuild resolver.
- */
-const getWatchFiles = async (
-  result: Result,
-  importer: string,
-  resolve: AsyncResolve
-): Promise<string[]> => {
-  const resolutions = new Map(
-    (result.dependencyResolutions ?? []).map(({ resolved, source }) => [
-      source,
-      resolved,
-    ])
-  );
-
-  const files = await Promise.all(
-    (result.dependencies ?? []).map(async (dependency) => {
-      if (isAbsolute(dependency)) return toWatchFile(dependency);
-
-      const resolved = resolutions.get(dependency);
-      if (resolved !== undefined) return toWatchFile(resolved);
-
-      try {
-        return toWatchFile(await resolve(dependency, importer, [importer]));
-      } catch {
-        return null;
-      }
-    })
-  );
-
-  return [...new Set(files.filter((file): file is string => file !== null))];
-};
+// Dependencies come resolved and without `?query`.
+const isWatchFile = (file: string): boolean =>
+  isAbsolute(file) && !nodeModulesRegex.test(file);
 
 export default function wywInJS({
   debug,
@@ -166,33 +119,50 @@ export default function wywInJS({
   return {
     name: 'wyw-in-js',
     setup(build) {
-      // The cache and its eval broker belong to this build: `onEnd` disposes
-      // the broker, which must not reject evaluations of another build that
-      // shares the plugin instance. Rebuilds of this build keep the cache.
-      const cache = new TransformCacheCollection();
       let options = esbuildOptions;
       const cssLookup = new Map<string, string>();
       const cssResolveDirs = new Map<string, string>();
       const warnedFilters = new Set<string>();
       let warnedEmptyOxcOptions = false;
-      const nativeResolverAlias = toNativeResolverAlias(
-        build.initialOptions.alias
-      );
-      // One object per build: transform() memoizes options by identity.
-      const pluginOptions = {
-        ...rest,
-        oxcOptions: mergeOxcResolverAlias(rest.oxcOptions, nativeResolverAlias),
-      };
 
       const { emitter, onDone } = createFileReporter(debug ?? false);
-      const parallelTransforms = createParallelTransforms({
-        onFallback: (message) => {
-          // eslint-disable-next-line no-console
-          console.warn(`[wyw-in-js] ${message}`);
-        },
-        parallel,
-        unsupported: debug ? 'the `debug` option is set' : null,
-      });
+      const onFallback = (message: string) => {
+        // eslint-disable-next-line no-console
+        console.warn(`[wyw-in-js] ${message}`);
+      };
+      if (parallel && debug) {
+        onFallback(
+          'Transforms run on the main thread because the `debug` option is set.'
+        );
+      }
+      // With workers, the pool starts with the session of a build and stops
+      // when it closes.
+      const engine =
+        parallel && !debug
+          ? createHostEngine({ onFallback, workers: parallel })
+          : undefined;
+
+      const asyncResolve = createAsyncResolver(build.resolve);
+
+      // The session, its cache and its eval runner belong to one build: each
+      // rebuild starts with a new one. A build of another `setup` that shares
+      // the plugin instance has a session of its own.
+      let session: HostSession | null = null;
+      const getSession = (): HostSession => {
+        session ??= createHostSession({
+          bundler: {
+            alias: build.initialOptions.alias,
+            resolve: ({ importer, specifier, stack }) =>
+              asyncResolve(specifier, importer, [...stack]),
+            root: process.cwd(),
+          },
+          engine,
+          eventEmitter: emitter,
+          onWarning: printWarning,
+          options: { ...rest, keepComments, prefixer, preprocessor },
+        });
+        return session;
+      };
 
       const warnOnUnsupportedFlags = (
         filterRegexp: RegExp,
@@ -237,25 +207,11 @@ export default function wywInJS({
         return 'js';
       };
 
-      const asyncResolve = createAsyncResolver(build.resolve);
-
-      // esbuild before 0.18 has no onDispose: stop the workers after a build.
-      const disposable = build as typeof build & {
-        onDispose?: (callback: () => void) => void;
-      };
-      const canDispose = typeof disposable.onDispose === 'function';
-      if (parallelTransforms) {
-        // Workers load the transform pipeline while esbuild reads the entries.
-        build.onStart(() => parallelTransforms.start());
-      }
       build.onEnd(async () => {
         onDone(process.cwd());
-        disposeEvalBroker(cache);
-        if (canDispose) parallelTransforms?.disposeEvalBrokers();
-        else await parallelTransforms?.dispose();
-      });
-      disposable.onDispose?.(() => {
-        parallelTransforms?.dispose();
+        const ending = session;
+        session = null;
+        await ending?.close();
       });
 
       build.onResolve({ filter: /\.wyw\.css$/ }, (args) => {
@@ -385,46 +341,20 @@ export default function wywInJS({
           code += `/*# sourceMappingURL=data:application/json;base64,${esbuildMap}*/`;
         }
 
-        const transformServices = {
-          options: {
-            filename: args.path,
-            pluginOptions,
-            prefixer,
-            keepComments,
-            preprocessor,
-            root: process.cwd(),
-          },
-          cache,
-          eventEmitter: emitter,
-        };
-
-        const workerScope = parallelTransforms?.scope('esbuild', () => ({
-          asyncResolveKey: 'esbuild',
-          keepComments,
-          pluginOptions,
-          prefixer,
-          preprocessor,
-          root: process.cwd(),
-        }));
-        const result = workerScope
-          ? await workerScope.transform({
-              asyncResolve,
-              code,
-              filename: args.path,
-            })
-          : await transform(transformServices, code, asyncResolve);
+        const output = await getSession().transform(
+          { code, filename: args.path },
+          undefined
+        );
 
         // Every processor diagnostic is a warning, whatever its severity,
         // as in the other integrations: a diagnostic must not fail a build
         // that passed before.
-        for (const diagnostic of result.diagnostics ?? []) {
-          // eslint-disable-next-line no-console
-          console.warn(formatTransformDiagnostic(diagnostic));
-        }
+        output.warnings.forEach(printWarning);
 
         const resolveDir = dirname(args.path);
 
-        if (typeof result.cssText === 'undefined') {
+        // Without CSS metadata esbuild gets its own output back.
+        if (!output.changed) {
           return {
             contents: code,
             loader,
@@ -435,41 +365,35 @@ export default function wywInJS({
         // Evaluated imports are gone from the transformed code, so esbuild
         // does not know about them. Without a watch file an edit of such a
         // dependency would not trigger a rebuild in watch mode.
-        const watchFiles = await getWatchFiles(result, args.path, asyncResolve);
+        const watchFiles = output.dependencies.filter(isWatchFile);
         const watched = watchFiles.length > 0 ? { watchFiles } : {};
+        const wywMap =
+          sourceMap && output.map
+            ? `/*# sourceMappingURL=data:application/json;base64,${Buffer.from(
+                JSON.stringify(output.map)
+              ).toString('base64')}*/`
+            : '';
 
-        if (result.cssText === '') {
-          let contents = result.code;
-
-          if (sourceMap && result.sourceMap) {
-            const wywMap = Buffer.from(
-              JSON.stringify(result.sourceMap)
-            ).toString('base64');
-            contents += `/*# sourceMappingURL=data:application/json;base64,${wywMap}*/`;
-          }
-
+        if (output.css === null) {
           return {
-            contents,
+            contents: `${output.code}${wywMap}`,
             loader,
             resolveDir,
             ...watched,
           };
         }
 
-        let { cssText } = result;
+        let cssText = output.css.text;
 
         const slug = slugify(cssText);
         const cssFilename = `${filename}_${slug}.wyw.css`;
 
-        let contents = `import ${JSON.stringify(cssFilename)}; ${result.code}`;
+        let contents = `import ${JSON.stringify(cssFilename)}; ${output.code}`;
 
-        if (sourceMap && result.cssSourceMapText) {
-          const map = Buffer.from(result.cssSourceMapText).toString('base64');
+        if (sourceMap && output.css.map) {
+          const map = Buffer.from(output.css.map).toString('base64');
           cssText += `/*# sourceMappingURL=data:application/json;base64,${map}*/`;
-          const wywMap = Buffer.from(JSON.stringify(result.sourceMap)).toString(
-            'base64'
-          );
-          contents += `/*# sourceMappingURL=data:application/json;base64,${wywMap}*/`;
+          contents += wywMap;
         }
 
         cssLookup.set(cssFilename, cssText);
