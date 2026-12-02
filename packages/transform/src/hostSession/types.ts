@@ -111,6 +111,7 @@ export type HostSessionInput<TContext> = {
    * `context` is the value of the call the warning belongs to; a warning
    * after its call gets the context of the newest call in flight or of the
    * last settled one, and `undefined` before the first call.
+   * An exception it throws is ignored: a rejected call keeps its own error.
    * Default: `console.warn`.
    */
   onWarning?: (warning: HostWarning, context: TContext | undefined) => void;
