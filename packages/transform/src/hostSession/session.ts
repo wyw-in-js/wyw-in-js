@@ -122,7 +122,7 @@ export const createHostSession: CreateHostSession = <TContext>(
         source: 'pipeline',
       };
       if (call) call.warnings.push(warning);
-      else onWarning(warning);
+      else onWarning(warning, contextOf(callId));
     },
   };
 
@@ -179,6 +179,11 @@ export const createHostSession: CreateHostSession = <TContext>(
         toMatchFiles(file.filename, output.dependencies)
       );
       return output;
+    } catch (error) {
+      // A rejected call has no output to carry its warnings: they often
+      // explain the error, so they go to `onWarning` before it.
+      call.warnings.forEach((warning) => onWarning(warning, call.context));
+      throw error;
     } finally {
       calls.delete(callId);
       lastSettled = { context: call.context };

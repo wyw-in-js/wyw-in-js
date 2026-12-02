@@ -105,8 +105,15 @@ export type HostSessionInput<TContext> = {
   engine?: HostEngine;
   /** Passed through to the pipeline unchanged; it never affects identity. */
   eventEmitter?: EventEmitter;
-  /** Warnings that belong to no pending call. Default: `console.warn`. */
-  onWarning?: (warning: HostWarning) => void;
+  /**
+   * Warnings that no output carries: those of a rejected call, in order and
+   * before it rejects, and those that arrived when their call had settled.
+   * `context` is the value of the call the warning belongs to; a warning
+   * after its call gets the context of the newest call in flight or of the
+   * last settled one, and `undefined` before the first call.
+   * Default: `console.warn`.
+   */
+  onWarning?: (warning: HostWarning, context: TContext | undefined) => void;
   options?: HostOptions;
   /**
    * Sessions of one engine with the same runner name share one eval runner
