@@ -478,6 +478,11 @@ const findExportedBindingProtection = (
   for (let idx = ancestors.length - 1; idx >= 0; idx -= 1) {
     const ancestor = ancestors[idx];
 
+    // The initializer of a TS enum member is replaced on its own.
+    if (ancestor.type === 'TSEnumMember') {
+      return null;
+    }
+
     if (ancestor.type === 'ExportDefaultDeclaration') {
       const decl = ancestor.declaration;
       if (decl && decl !== node && 'start' in decl && 'end' in decl) {
@@ -597,10 +602,72 @@ type PreevalBindings = {
   windowScopedNames: Set<string>;
 };
 
-const findTypeofDepth = (ancestors: readonly Node[], from: number): number => {
+const isFunctionLikeNode = (node: Node): node is OxcFunctionLikeNode =>
+  node.type === 'FunctionDeclaration' ||
+  node.type === 'FunctionExpression' ||
+  node.type === 'ArrowFunctionExpression';
+
+const isImmediatelyInvokedFunction = (
+  fnNode: Node,
+  ancestors: Node[],
+  fnIndex: number
+): boolean => {
+  // Walk past any ParenthesizedExpression / SequenceExpression wrappers that
+  // sit between the function and its enclosing CallExpression. oxc-parser
+  // preserves ParenthesizedExpression nodes, so `(() => {...})()` shows up
+  // as CallExpression -> ParenthesizedExpression -> ArrowFunctionExpression.
+  let child: Node = fnNode;
+  for (let idx = fnIndex - 1; idx >= 0; idx -= 1) {
+    const ancestor = ancestors[idx];
+    if (
+      ancestor.type === 'ParenthesizedExpression' &&
+      'expression' in ancestor &&
+      ancestor.expression === child
+    ) {
+      child = ancestor;
+      continue;
+    }
+    if (
+      ancestor.type === 'SequenceExpression' &&
+      Array.isArray(ancestor.expressions) &&
+      ancestor.expressions[ancestor.expressions.length - 1] === child
+    ) {
+      child = ancestor;
+      continue;
+    }
+    return ancestor.type === 'CallExpression' && ancestor.callee === child;
+  }
+  return false;
+};
+
+// A reference is "deferred" when it lives inside a function body that is
+// not immediately invoked. Module preeval reads exports without calling
+// them, so deferred references never run and must not be sanitized — that
+// would silently drop the binding (or remove the entire export) and break
+// importers that expect the function to be callable.
+const isInDeferredFunctionScope = (ancestors: Node[]): boolean => {
+  for (let idx = ancestors.length - 1; idx >= 0; idx -= 1) {
+    const ancestor = ancestors[idx];
+    if (!isFunctionLikeNode(ancestor)) {
+      continue;
+    }
+    if (!isImmediatelyInvokedFunction(ancestor, ancestors, idx)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+// The initializers around a `typeof`, or around a TS enum member whose
+// initializer the removal replaces, do not read the reference inside it.
+const findReferenceBoundary = (ancestors: Node[], from: number): number => {
   for (let idx = ancestors.length - 1; idx >= from; idx -= 1) {
     const ancestor = ancestors[idx];
-    if (ancestor.type === 'UnaryExpression' && ancestor.operator === 'typeof') {
+    if (
+      (ancestor.type === 'UnaryExpression' && ancestor.operator === 'typeof') ||
+      (ancestor.type === 'TSEnumMember' &&
+        !isInDeferredFunctionScope(ancestors))
+    ) {
       return idx;
     }
   }
@@ -664,9 +731,9 @@ const collectPreevalBindings = (
           !isPropertyOnlyIdentifier(node, parent) &&
           !isBindingPosition(node, parent)
         ) {
-          const typeofDepth = findTypeofDepth(ancestors, openInits[0].depth);
+          const boundary = findReferenceBoundary(ancestors, openInits[0].depth);
           openInits.forEach((init) => {
-            if (typeofDepth < init.depth) {
+            if (boundary < init.depth) {
               init.references.push(node);
             }
           });
@@ -1059,62 +1126,6 @@ const isComponentTypeMatch = (
 
 const getClassName = (node: Node): string | null =>
   node.type === 'ClassDeclaration' && node.id ? node.id.name : null;
-
-const isFunctionLikeNode = (node: Node): node is OxcFunctionLikeNode =>
-  node.type === 'FunctionDeclaration' ||
-  node.type === 'FunctionExpression' ||
-  node.type === 'ArrowFunctionExpression';
-
-const isImmediatelyInvokedFunction = (
-  fnNode: Node,
-  ancestors: Node[],
-  fnIndex: number
-): boolean => {
-  // Walk past any ParenthesizedExpression / SequenceExpression wrappers that
-  // sit between the function and its enclosing CallExpression. oxc-parser
-  // preserves ParenthesizedExpression nodes, so `(() => {...})()` shows up
-  // as CallExpression -> ParenthesizedExpression -> ArrowFunctionExpression.
-  let child: Node = fnNode;
-  for (let idx = fnIndex - 1; idx >= 0; idx -= 1) {
-    const ancestor = ancestors[idx];
-    if (
-      ancestor.type === 'ParenthesizedExpression' &&
-      'expression' in ancestor &&
-      ancestor.expression === child
-    ) {
-      child = ancestor;
-      continue;
-    }
-    if (
-      ancestor.type === 'SequenceExpression' &&
-      Array.isArray(ancestor.expressions) &&
-      ancestor.expressions[ancestor.expressions.length - 1] === child
-    ) {
-      child = ancestor;
-      continue;
-    }
-    return ancestor.type === 'CallExpression' && ancestor.callee === child;
-  }
-  return false;
-};
-
-// A reference is "deferred" when it lives inside a function body that is
-// not immediately invoked. Module preeval reads exports without calling
-// them, so deferred references never run and must not be sanitized — that
-// would silently drop the binding (or remove the entire export) and break
-// importers that expect the function to be callable.
-const isInDeferredFunctionScope = (ancestors: Node[]): boolean => {
-  for (let idx = ancestors.length - 1; idx >= 0; idx -= 1) {
-    const ancestor = ancestors[idx];
-    if (!isFunctionLikeNode(ancestor)) {
-      continue;
-    }
-    if (!isImmediatelyInvokedFunction(ancestor, ancestors, idx)) {
-      return true;
-    }
-  }
-  return false;
-};
 
 const findFunctionReplacement = (
   ancestors: Node[]

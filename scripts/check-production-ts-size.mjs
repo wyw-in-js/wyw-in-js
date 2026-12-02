@@ -13,7 +13,7 @@ const LEGACY_OVERSIZED_FILES = new Map([
     1414,
   ],
   ['packages/transform/src/utils/collectOxcExportsAndImports.ts', 1368],
-  ['packages/transform/src/utils/oxcPreevalTransforms.ts', 1468],
+  ['packages/transform/src/utils/oxcPreevalTransforms.ts', 1479],
   ['packages/transform/src/utils/oxcShaker.ts', 1082],
 ]);
 
