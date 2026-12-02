@@ -4,7 +4,21 @@
 // imports it at startup, so the modules behind it must stay light. Not for
 // use outside wyw-in-js.
 export { isBuiltinSpecifier } from './builtins';
+export { DEFAULT_EVAL_OPTIONS } from './evalOptions';
 export { decodeGlobals, encodeGlobals } from './globals';
+export {
+  findImportOverride,
+  getImportOverride,
+  getNativeFallbackPolicy,
+  resolveMockSpecifier,
+  toCanonicalFileKey,
+  toImportKey,
+} from './importOverrides';
+export type {
+  ImportKey,
+  ImportKeyKind,
+  ImportOverrideMatch,
+} from './importOverrides';
 export type { EncodedGlobal } from './globals';
 export { EVAL_LOAD_CACHE_SIZE, EVAL_RESOLVE_CACHE_SIZE } from './limits';
 export { LruCache } from './lru';

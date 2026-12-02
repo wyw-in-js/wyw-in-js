@@ -18,7 +18,6 @@ import {
   type EvalRequireMode,
   type EvalResolverKind,
   type EvalResolverMode,
-  type ImportOverride,
   type StrictOptions,
 } from '@wyw-in-js/shared';
 
@@ -299,23 +298,9 @@ export async function resolveWithPolicy(
   return { kind: 'not-found' };
 }
 
-/**
- * What to do when an eval-time import reached the native fallback: an
- * override that does not set `unknown` already covers the import; otherwise
- * `eval.require` decides, and `require: 'off'` always errors.
- */
-export function getNativeFallbackPolicy(
-  require: EvalRequireMode | undefined,
-  override: ImportOverride | undefined
-): 'allow' | 'error' | 'warn' {
-  if (override && override.unknown === undefined) {
-    return 'allow';
-  }
-
-  const basePolicy = require === 'warn-and-run' ? 'warn' : 'error';
-  const policy = override?.unknown ?? basePolicy;
-  return require === 'off' && policy !== 'error' ? 'error' : policy;
-}
+// The native-fallback policy lives in `@wyw-in-js/shared`, where the eval
+// runner takes it from too.
+export { getNativeFallbackPolicy } from '@wyw-in-js/shared';
 
 export const createNativeResolverAdapter =
   (
