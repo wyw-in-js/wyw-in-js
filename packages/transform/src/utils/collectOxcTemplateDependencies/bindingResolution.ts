@@ -6,6 +6,9 @@ import type { Binding, BindingIndex, ResolvedReference, Scope } from './types';
 type BindingAnalysisCache = {
   references: WeakMap<Node, readonly ResolvedReference[]>;
   resolutions: Map<number, Binding | string>;
+  // References found with the statement list of their root. Kept apart so
+  // that an answer without the list never stands in for one with it.
+  statementReferences: WeakMap<Node, readonly ResolvedReference[]>;
 };
 
 const analysisCaches = new WeakMap<BindingIndex, BindingAnalysisCache>();
@@ -13,7 +16,11 @@ const analysisCaches = new WeakMap<BindingIndex, BindingAnalysisCache>();
 const getAnalysisCache = (index: BindingIndex): BindingAnalysisCache => {
   let cache = analysisCaches.get(index);
   if (!cache) {
-    cache = { references: new WeakMap(), resolutions: new Map() };
+    cache = {
+      references: new WeakMap(),
+      resolutions: new Map(),
+      statementReferences: new WeakMap(),
+    };
     analysisCaches.set(index, cache);
   }
 
@@ -142,14 +149,22 @@ export const resolveBindingAt = (
 ): Binding | undefined =>
   resolveBindingInIndex(ctx.bindingIndex, name, referenceStart);
 
+/**
+ * A caller whose `node` is a statement of a list passes that list as
+ * `rootStatements` (see `findReferences`).
+ */
 export const findResolvedReferences = (
   node: Node,
-  bindingIndex: BindingIndex
+  bindingIndex: BindingIndex,
+  rootStatements?: readonly Node[]
 ): readonly ResolvedReference[] => {
-  const cache = getAnalysisCache(bindingIndex).references;
+  const analysis = getAnalysisCache(bindingIndex);
+  const cache = rootStatements
+    ? analysis.statementReferences
+    : analysis.references;
   const references =
     cache.get(node) ??
-    findReferences(node).map(({ end, name, start }) => ({
+    findReferences(node, rootStatements).map(({ end, name, start }) => ({
       binding: resolveBindingInIndex(bindingIndex, name, start) ?? null,
       end,
       name,

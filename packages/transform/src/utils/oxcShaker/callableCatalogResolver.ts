@@ -101,7 +101,10 @@ export const createAliasComponentIndex = (
   return aliasComponents;
 };
 
-export const createStatementReferenceCollector = () => {
+/** `rootStatements` is the statement list of the statements it is asked about. */
+export const createStatementReferenceCollector = (
+  rootStatements?: readonly Node[]
+) => {
   const externalReferencesByStatement = new Map<StatementOwner, Set<string>>();
   const getExternalStatementReferences = (
     statement: StatementOwner
@@ -110,7 +113,10 @@ export const createStatementReferenceCollector = () => {
     if (cached) {
       return cached;
     }
-    const references = collectExternalReferences(statement.node);
+    const references = collectExternalReferences(
+      statement.node,
+      rootStatements
+    );
     externalReferencesByStatement.set(statement, references);
     return references;
   };

@@ -197,7 +197,7 @@ const removeUnusedImportSpecifiers = (
       return;
     }
 
-    collectModuleReferences(statement as Node).forEach((name) =>
+    collectModuleReferences(statement as Node, program.body).forEach((name) =>
       referencedNames.add(name)
     );
   });

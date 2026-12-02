@@ -61,6 +61,16 @@ const isSoleStatementBody = (owner: Node, parent: Node | null): boolean => {
   }
 };
 
+// A TS enum member and `export =` have no statement of their own to remove:
+// their value becomes `undefined`, the way an exported binding keeps its name.
+const getReplaceableTypescriptValue = (node: Node): Node | null => {
+  if (node.type === 'TSEnumMember') {
+    return node.initializer;
+  }
+
+  return node.type === 'TSExportAssignment' ? node.expression : null;
+};
+
 export const removeOwner = (node: Node, ancestors: Node[]): OxcEdit => {
   let owner: Node = node;
   // The visited node is not on the stack yet; promise-callback owners are.
@@ -72,6 +82,11 @@ export const removeOwner = (node: Node, ancestors: Node[]): OxcEdit => {
   if (!removableOwnerTypes.has(node.type)) {
     for (let idx = ancestors.length - 1; idx >= 0; idx -= 1) {
       const ancestor = ancestors[idx];
+      const value = getReplaceableTypescriptValue(ancestor);
+      if (value) {
+        return { start: value.start, end: value.end, value: 'undefined' };
+      }
+
       if (removableOwnerTypes.has(ancestor.type)) {
         owner = ancestor;
         ownerAncestorIndex = idx;

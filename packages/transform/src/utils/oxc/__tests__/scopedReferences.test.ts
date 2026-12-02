@@ -104,7 +104,9 @@ describe('shared OXC scoped references', () => {
       )
     ).toEqual(['value', 'key', 'local']);
   });
+});
 
+describe('scoped references of TypeScript runtime bodies', () => {
   it('registers runtime TypeScript enums and imports only in full mode', () => {
     const code = `
       import { dep } from './dep';
@@ -115,10 +117,53 @@ describe('shared OXC scoped references', () => {
     `;
 
     expect(collectReferences(code, 'minimal')).toEqual([
+      'seed',
       'dep',
       'Kind',
       'outside',
     ]);
+    expect(collectReferences(code, 'full')).toEqual(['seed', 'outside']);
+  });
+
+  it('reports references inside a namespace body and keeps its declarations inside', () => {
+    expect(
+      collectReferences(
+        'namespace N { const local = 1; local; inner; } local; outside;',
+        'full'
+      )
+    ).toEqual(['inner', 'local', 'outside']);
+  });
+
+  it('reports an outer reference from an enum member initializer', () => {
+    expect(
+      collectReferences('const A = 1; enum E { A = 2, B = seed } E.B;', 'full')
+    ).toEqual(['seed']);
+  });
+
+  it.each([
+    'enum E { A = 2, B = A } E.B;',
+    'enum E { A = 2 } enum E { B = A } E.B;',
+    'enum E { B = A } enum E { A = 2 } E.B;',
+    "enum E { 'A' = 2, B = A } E.B;",
+    'enum E { [`A`] = 2, B = A } E.B;',
+    "enum E { ['A'] = 2, B = A } E.B;",
+  ])('resolves a member read by another member to the member: %s', (code) => {
+    expect(collectReferences(code, 'full')).toEqual([]);
+    expect(collectReferences(code, 'minimal')).toEqual(['E']);
+  });
+
+  it('reports nothing from the bodies of declare global and declare namespace', () => {
+    const code = `
+      declare global {
+        interface Window { seeded: typeof seed }
+      }
+      declare namespace D {
+        const value: typeof inner;
+      }
+      outside;
+    `;
+
+    expect(collectReferences(code, 'minimal')).toEqual(['outside']);
     expect(collectReferences(code, 'full')).toEqual(['outside']);
   });
 });

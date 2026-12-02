@@ -5,7 +5,7 @@ import {
   collectRootImportedBindings,
   createCallableCatalogResolver,
   createAliasComponentIndex,
-  createStatementReferenceCollector,
+  createStatementReferenceCollector as referenceCollector,
 } from './callableCatalogResolver';
 
 import { isOxcNode as isNode } from '../oxc/ast';
@@ -140,7 +140,7 @@ export const createCallableProvenanceIndex = ({
     OxcRuntimePropertyPathKey,
     MutableProvenanceClosureNode
   >();
-  const getExternalStatementReferences = createStatementReferenceCollector();
+  const getExternalStatementReferences = referenceCollector(program.body);
 
   const reachableBindingReferences = new Map<string, Set<string>>();
   const collectReachableBindingReferences = (binding: string): Set<string> => {

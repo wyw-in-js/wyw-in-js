@@ -4,8 +4,10 @@ import type {
   CallExpression,
   Expression,
   ImportExpression,
+  MemberExpression,
   Node,
   Program,
+  VariableDeclarator,
 } from 'oxc-parser';
 
 import type { CodeRemoverOptions } from '@wyw-in-js/shared';
@@ -18,8 +20,18 @@ import {
 
 import { collectOxcExportsAndImports } from './collectOxcExportsAndImports';
 import { EventEmitter } from './EventEmitter';
-import { getOxcNodeChildren } from './oxc/ast';
-import { isInOxcTypeContext } from './oxc/lexicalScopes';
+import { getOxcNodeChildren, walkOxc } from './oxc/ast';
+import {
+  createOxcBindingScope,
+  declareOxcBindings,
+  resolveOxcBinding,
+  type OxcBinding,
+  type OxcBindingScope,
+} from './oxc/declarations';
+import {
+  isOxcBindingPosition,
+  visitOxcLexicalScopes,
+} from './oxc/lexicalScopes';
 import { unwrapOxcRuntimeExpression } from './oxc/runtimeSemantics';
 import {
   applyOxcEdits,
@@ -39,12 +51,6 @@ type AnyNode = Node & Record<string, unknown>;
 
 export type DangerousCodeEdit = OxcEdit & {
   kind?: 'component';
-};
-
-type Scope = {
-  key: string;
-  names: Set<string>;
-  parent: Scope | null;
 };
 
 type ImportBinding = {
@@ -109,45 +115,6 @@ const requireCallRe = /\brequire\s*\(/;
 const windowTokenRe = /\bwindow\b/;
 const importMetaEnvRe = /\bimport\s*\.\s*meta\s*\.\s*env\b/;
 
-const createScope = (parent: Scope | null, key: string): Scope => ({
-  key,
-  names: new Set(),
-  parent,
-});
-
-const createsScope = (node: Node): boolean =>
-  node.type === 'Program' ||
-  node.type === 'BlockStatement' ||
-  node.type === 'FunctionDeclaration' ||
-  node.type === 'FunctionExpression' ||
-  node.type === 'ArrowFunctionExpression';
-
-const hasBinding = (scope: Scope, name: string): boolean => {
-  let current: Scope | null = scope;
-  while (current) {
-    if (current.names.has(name)) {
-      return true;
-    }
-
-    current = current.parent;
-  }
-
-  return false;
-};
-
-const getBindingKey = (scope: Scope, name: string): string | null => {
-  let current: Scope | null = scope;
-  while (current) {
-    if (current.names.has(name)) {
-      return `${current.key}\0${name}`;
-    }
-
-    current = current.parent;
-  }
-
-  return null;
-};
-
 const isFileLikeRequireSpecifier = (value: string): boolean =>
   value.startsWith('.') || value.startsWith('/') || value.startsWith('file:');
 
@@ -211,185 +178,6 @@ const isImportMetaEnv = (node: Node): boolean => {
   return isImportMeta(node.object);
 };
 
-const collectBindingNames = (node: Node): string[] => {
-  if (node.type === 'Identifier') {
-    return [node.name];
-  }
-
-  if (node.type === 'RestElement') {
-    return collectBindingNames(node.argument);
-  }
-
-  if (node.type === 'AssignmentPattern') {
-    return collectBindingNames(node.left);
-  }
-
-  if (node.type === 'ObjectPattern') {
-    return node.properties.flatMap((property) =>
-      property.type === 'RestElement'
-        ? collectBindingNames(property.argument)
-        : collectBindingNames(property.value)
-    );
-  }
-
-  if (node.type === 'ArrayPattern') {
-    return node.elements.flatMap((element) =>
-      element ? collectBindingNames(element) : []
-    );
-  }
-
-  if (node.type === 'TSParameterProperty') {
-    return collectBindingNames(node.parameter);
-  }
-
-  return [];
-};
-
-const predeclareScopeNames = (node: Node, scope: Scope): void => {
-  if (
-    node.type === 'FunctionDeclaration' ||
-    node.type === 'FunctionExpression' ||
-    node.type === 'ArrowFunctionExpression'
-  ) {
-    if (node.type !== 'ArrowFunctionExpression' && node.id) {
-      scope.names.add(node.id.name);
-    }
-
-    node.params.forEach((param) => {
-      collectBindingNames(param).forEach((name) => {
-        scope.names.add(name);
-      });
-    });
-  }
-
-  const visitScopeDescendants = (child: Node): void => {
-    switch (child.type) {
-      case 'VariableDeclarator': {
-        const names = collectBindingNames(child.id);
-        for (let i = 0; i < names.length; i += 1) {
-          scope.names.add(names[i]);
-        }
-        break;
-      }
-      case 'FunctionDeclaration':
-      case 'ClassDeclaration':
-        if (child.id) {
-          scope.names.add(child.id.name);
-        }
-        break;
-      case 'ImportDefaultSpecifier':
-      case 'ImportNamespaceSpecifier':
-      case 'ImportSpecifier':
-        scope.names.add(child.local.name);
-        break;
-      default:
-        break;
-    }
-
-    if (createsScope(child)) {
-      return;
-    }
-
-    const children = getChildren(child);
-    for (let i = 0; i < children.length; i += 1) {
-      visitScopeDescendants(children[i]);
-    }
-  };
-
-  const rootChildren = getChildren(node);
-  for (let i = 0; i < rootChildren.length; i += 1) {
-    visitScopeDescendants(rootChildren[i]);
-  }
-};
-
-const declareBindings = (node: Node, scope: Scope): void => {
-  // Called for every visited AST node, so the dispatch is hot. A switch lets
-  // V8 generate a jump table on node.type; the previous chained `if`s walked
-  // each branch's string-compare for every non-matching node.
-  switch (node.type) {
-    case 'VariableDeclarator': {
-      const names = collectBindingNames(node.id);
-      for (let i = 0; i < names.length; i += 1) {
-        scope.names.add(names[i]);
-      }
-      return;
-    }
-    case 'ClassDeclaration': {
-      if (node.id) {
-        scope.names.add(node.id.name);
-      }
-      return;
-    }
-    case 'ImportDefaultSpecifier':
-    case 'ImportNamespaceSpecifier':
-    case 'ImportSpecifier': {
-      scope.names.add(node.local.name);
-      return;
-    }
-    case 'FunctionDeclaration': {
-      if (node.id) {
-        scope.names.add(node.id.name);
-      }
-      // Fall through to declare params.
-    }
-    // eslint-disable-next-line no-fallthrough
-    case 'FunctionExpression':
-    case 'ArrowFunctionExpression': {
-      const { params } = node;
-      for (let i = 0; i < params.length; i += 1) {
-        const names = collectBindingNames(params[i]);
-        for (let j = 0; j < names.length; j += 1) {
-          scope.names.add(names[j]);
-        }
-      }
-      break;
-    }
-    default:
-      break;
-  }
-};
-
-const visit = (
-  node: Node,
-  scope: Scope,
-  enter: (
-    node: Node,
-    scope: Scope,
-    parent: Node | null,
-    ancestors: Node[]
-  ) => boolean | void,
-  parent: Node | null = null,
-  ancestors: Node[] = []
-): boolean => {
-  let currentScope = scope;
-  if (createsScope(node)) {
-    currentScope = createScope(scope, `${node.type}:${node.start}:${node.end}`);
-    predeclareScopeNames(node, currentScope);
-  }
-
-  declareBindings(node, currentScope);
-  // A predicate visitor can stop the whole walk after its first match.
-  if (enter(node, currentScope, parent, ancestors) === true) {
-    return true;
-  }
-
-  // Push onto a shared ancestors stack instead of allocating `[...ancestors,
-  // node]` per child step (O(n × depth) extra allocation on deep ASTs).
-  // Every consumer of `ancestors` in this file reads it synchronously inside
-  // the enter callback; future callers that need to retain the reference
-  // must .slice() it themselves.
-  ancestors.push(node);
-  const children = getChildren(node);
-  for (let i = 0; i < children.length; i += 1) {
-    if (visit(children[i], currentScope, enter, node, ancestors)) {
-      ancestors.pop();
-      return true;
-    }
-  }
-  ancestors.pop();
-  return false;
-};
-
 export const replaceImportMetaEnvWithOxc = (
   code: string,
   filename: string
@@ -400,12 +188,10 @@ export const replaceImportMetaEnvWithOxc = (
 
   const edits = createOxcFileEdits(code);
 
-  visit(parseOxc(code, filename), createScope(null, 'root'), (node) => {
-    if (!isImportMetaEnv(node)) {
-      return;
+  walkOxc(parseOxc(code, filename), (node) => {
+    if (isImportMetaEnv(node)) {
+      edits.replace(node.start, node.end, '__wyw_import_meta_env');
     }
-
-    edits.replace(node.start, node.end, '__wyw_import_meta_env');
   });
 
   return edits.apply();
@@ -424,42 +210,53 @@ function collectDynamicImportAndRequireFallbackReplacements(
 ): OxcEdit[] {
   const eventEmitter = options.eventEmitter ?? EventEmitter.dummy;
   const dynamicImportCandidates: ImportExpression[] = [];
-  const requireFallbackCandidates: CallExpression[] = [];
+  let requireFallbackCandidates: CallExpression[] = [];
 
   const program = eventEmitter.perf(
     'transform:preeval:dynamicImportRequireFallback:scan',
     () => {
       const parsed = parseOxc(code, filename);
-      visit(parsed, createScope(null, 'root'), (node, scope) => {
-        if (options.rewriteDynamicImports && node.type === 'ImportExpression') {
-          dynamicImportCandidates.push(node as ImportExpression);
-        }
+      const requireCalls: Array<[CallExpression, OxcBindingScope]> = [];
+      visitOxcLexicalScopes(
+        parsed,
+        null,
+        createOxcBindingScope,
+        (node, scope, _parent, ancestors, runtime) => {
+          if (
+            options.rewriteDynamicImports &&
+            node.type === 'ImportExpression'
+          ) {
+            dynamicImportCandidates.push(node as ImportExpression);
+          }
 
-        if (!options.addRequireFallback || node.type !== 'CallExpression') {
-          return;
-        }
+          if (!options.addRequireFallback) {
+            return;
+          }
 
-        const call = node as CallExpression;
-        if (
-          call.callee.type !== 'Identifier' ||
-          call.callee.name !== 'require' ||
-          hasBinding(scope, 'require') ||
-          call.arguments.length !== 1
-        ) {
-          return;
-        }
+          declareOxcBindings(node, scope, runtime, ancestors);
+          if (node.type !== 'CallExpression') {
+            return;
+          }
 
-        const [firstArg] = call.arguments;
-        if (
-          !firstArg ||
-          firstArg.type === 'SpreadElement' ||
-          isLiteralRequireArg(firstArg)
-        ) {
-          return;
+          const call = node as CallExpression;
+          const [firstArg] = call.arguments;
+          if (
+            call.callee.type === 'Identifier' &&
+            call.callee.name === 'require' &&
+            call.arguments.length === 1 &&
+            firstArg &&
+            firstArg.type !== 'SpreadElement' &&
+            !isLiteralRequireArg(firstArg)
+          ) {
+            requireCalls.push([call, scope]);
+          }
         }
-
-        requireFallbackCandidates.push(call);
-      });
+      );
+      // Every declaration is known only after the walk: a local `require`
+      // may be hoisted from below the call.
+      requireFallbackCandidates = requireCalls
+        .filter(([, scope]) => resolveOxcBinding(scope, 'require') === null)
+        .map(([call]) => call);
       return parsed;
     }
   );
@@ -569,49 +366,14 @@ export const rewriteDynamicImportsAndAddRequireFallbackWithOxc = (
   return applyOxcEdits(code, replacements);
 };
 
-const isBindingPosition = (node: Node, parent: Node | null): boolean => {
-  if (!parent) {
-    return false;
-  }
-
-  if (parent.type === 'VariableDeclarator' && parent.id === node) {
-    return true;
-  }
-
-  if (
-    (parent.type === 'FunctionDeclaration' ||
-      parent.type === 'FunctionExpression' ||
-      parent.type === 'ClassDeclaration' ||
-      parent.type === 'ClassExpression') &&
-    parent.id === node
-  ) {
-    return true;
-  }
-
-  if (
-    parent.type === 'ImportSpecifier' &&
-    (parent.local === node || parent.imported === node)
-  ) {
-    return true;
-  }
-
-  if (
-    (parent.type === 'ImportDefaultSpecifier' ||
-      parent.type === 'ImportNamespaceSpecifier') &&
-    parent.local === node
-  ) {
-    return true;
-  }
-
-  if (
-    parent.type === 'ExportSpecifier' &&
-    (parent.local === node || parent.exported === node)
-  ) {
-    return true;
-  }
-
-  return false;
-};
+// Preeval also leaves the imported name of an import specifier and both
+// names of an export specifier alone.
+const isBindingPosition = (node: Node, parent: Node | null): boolean =>
+  !!parent &&
+  ((parent.type === 'ImportSpecifier' && parent.imported === node) ||
+    (parent.type === 'ExportSpecifier' &&
+      (parent.local === node || parent.exported === node)) ||
+    isOxcBindingPosition(node, parent));
 
 const isPropertyOnlyIdentifier = (node: Node, parent: Node | null): boolean => {
   if (!parent) {
@@ -716,6 +478,11 @@ const findExportedBindingProtection = (
   for (let idx = ancestors.length - 1; idx >= 0; idx -= 1) {
     const ancestor = ancestors[idx];
 
+    // The initializer of a TS enum member is replaced on its own.
+    if (ancestor.type === 'TSEnumMember') {
+      return null;
+    }
+
     if (ancestor.type === 'ExportDefaultDeclaration') {
       const decl = ancestor.declaration;
       if (decl && decl !== node && 'start' in decl && 'end' in decl) {
@@ -811,64 +578,258 @@ const containsForbiddenIdentifier = (
   return found;
 };
 
-const collectWindowScopedNames = (
-  program: Program,
-  isIgnoredNode: (node: Node) => boolean
-): Set<string> => {
-  const windowScopedNames = new Set<string>();
+type IdentifierNode = Extract<Node, { type: 'Identifier' }>;
 
-  visit(program, createScope(null, 'root'), (node, scope) => {
-    if (isIgnoredNode(node) || node.type !== 'MemberExpression') {
-      return;
-    }
+/** A reference inside the initializer of a variable. */
+type InitReference = { binding: OxcBinding | null; name: string };
 
-    const object = unwrapOxcRuntimeExpression(node.object, false);
+/** A variable whose initializer may make it dangerous to evaluate. */
+type DerivedBindingCandidate = {
+  binding: OxcBinding;
+  init: Expression;
+  references: readonly InitReference[];
+};
+
+type OpenInit = {
+  declarator: VariableDeclarator & { init: Expression };
+  depth: number;
+  references: IdentifierNode[];
+};
+
+type PreevalBindings = {
+  bindingOf: (identifier: Node) => OxcBinding | null;
+  candidates: DerivedBindingCandidate[];
+  windowScopedNames: Set<string>;
+};
+
+const isFunctionLikeNode = (node: Node): node is OxcFunctionLikeNode =>
+  node.type === 'FunctionDeclaration' ||
+  node.type === 'FunctionExpression' ||
+  node.type === 'ArrowFunctionExpression';
+
+const isImmediatelyInvokedFunction = (
+  fnNode: Node,
+  ancestors: Node[],
+  fnIndex: number
+): boolean => {
+  // Walk past any ParenthesizedExpression / SequenceExpression wrappers that
+  // sit between the function and its enclosing CallExpression. oxc-parser
+  // preserves ParenthesizedExpression nodes, so `(() => {...})()` shows up
+  // as CallExpression -> ParenthesizedExpression -> ArrowFunctionExpression.
+  let child: Node = fnNode;
+  for (let idx = fnIndex - 1; idx >= 0; idx -= 1) {
+    const ancestor = ancestors[idx];
     if (
-      object.type !== 'Identifier' ||
-      object.name !== 'window' ||
-      hasBinding(scope, 'window')
+      ancestor.type === 'ParenthesizedExpression' &&
+      'expression' in ancestor &&
+      ancestor.expression === child
     ) {
-      return;
+      child = ancestor;
+      continue;
     }
+    if (
+      ancestor.type === 'SequenceExpression' &&
+      Array.isArray(ancestor.expressions) &&
+      ancestor.expressions[ancestor.expressions.length - 1] === child
+    ) {
+      child = ancestor;
+      continue;
+    }
+    return ancestor.type === 'CallExpression' && ancestor.callee === child;
+  }
+  return false;
+};
 
-    const propertyName = getMemberPropertyName(node);
-    if (propertyName) {
+// A reference is "deferred" when it lives inside a function body that is
+// not immediately invoked. Module preeval reads exports without calling
+// them, so deferred references never run and must not be sanitized — that
+// would silently drop the binding (or remove the entire export) and break
+// importers that expect the function to be callable.
+const isInDeferredFunctionScope = (ancestors: Node[]): boolean => {
+  for (let idx = ancestors.length - 1; idx >= 0; idx -= 1) {
+    const ancestor = ancestors[idx];
+    if (!isFunctionLikeNode(ancestor)) {
+      continue;
+    }
+    if (!isImmediatelyInvokedFunction(ancestor, ancestors, idx)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+// The initializers around a `typeof`, or around a TS enum member whose
+// initializer the removal replaces, do not read the reference inside it.
+const findReferenceBoundary = (ancestors: Node[], from: number): number => {
+  for (let idx = ancestors.length - 1; idx >= from; idx -= 1) {
+    const ancestor = ancestors[idx];
+    if (
+      (ancestor.type === 'UnaryExpression' && ancestor.operator === 'typeof') ||
+      (ancestor.type === 'TSEnumMember' &&
+        !isInDeferredFunctionScope(ancestors))
+    ) {
+      return idx;
+    }
+  }
+
+  return -1;
+};
+
+/**
+ * One walk that declares every binding of the program and records what the
+ * removal reads later: the scope of each identifier, the `window.<name>`
+ * members, and the references inside each variable initializer, with the
+ * filters of a reference read (not ignored, not a type, not under `typeof`
+ * inside the initializer, not a property name or a binding position).
+ * Bindings are resolved after the walk, when every declaration is known.
+ */
+const collectPreevalBindings = (
+  program: Program,
+  isIgnoredNode: (node: Node) => boolean,
+  collectWindowMembers: boolean
+): PreevalBindings => {
+  const identifierScopes = new Map<Node, OxcBindingScope>();
+  const windowMembers: MemberExpression[] = [];
+  const inits: OpenInit[] = [];
+  const openInits: OpenInit[] = [];
+
+  visitOxcLexicalScopes(
+    program,
+    null,
+    createOxcBindingScope,
+    (node, scope, parent, ancestors, runtime) => {
+      declareOxcBindings(node, scope, runtime, ancestors);
+
+      while (
+        openInits.length > 0 &&
+        ancestors[openInits[openInits.length - 1].depth] !==
+          openInits[openInits.length - 1].declarator.init
+      ) {
+        openInits.pop();
+      }
+
+      if (
+        parent?.type === 'VariableDeclarator' &&
+        parent.init === node &&
+        parent.id.type === 'Identifier'
+      ) {
+        const init: OpenInit = {
+          declarator: parent as OpenInit['declarator'],
+          depth: ancestors.length,
+          references: [],
+        };
+        inits.push(init);
+        openInits.push(init);
+      }
+
+      if (node.type === 'Identifier') {
+        identifierScopes.set(node, scope);
+        if (
+          openInits.length > 0 &&
+          runtime &&
+          !isIgnoredNode(node) &&
+          !isPropertyOnlyIdentifier(node, parent) &&
+          !isBindingPosition(node, parent)
+        ) {
+          const boundary = findReferenceBoundary(ancestors, openInits[0].depth);
+          openInits.forEach((init) => {
+            if (boundary < init.depth) {
+              init.references.push(node);
+            }
+          });
+        }
+        return;
+      }
+
+      if (
+        collectWindowMembers &&
+        node.type === 'MemberExpression' &&
+        !isIgnoredNode(node)
+      ) {
+        windowMembers.push(node);
+      }
+    }
+  );
+
+  const bindingOf = (identifier: Node): OxcBinding | null => {
+    const scope = identifierScopes.get(identifier);
+    return scope && identifier.type === 'Identifier'
+      ? resolveOxcBinding(scope, identifier.name)
+      : null;
+  };
+
+  const windowScopedNames = new Set<string>();
+  windowMembers.forEach((member) => {
+    const object = unwrapOxcRuntimeExpression(member.object, false);
+    const propertyName = getMemberPropertyName(member);
+    if (
+      object.type === 'Identifier' &&
+      object.name === 'window' &&
+      bindingOf(object) === null &&
+      propertyName
+    ) {
       windowScopedNames.add(propertyName);
     }
   });
 
-  return windowScopedNames;
+  const candidates: DerivedBindingCandidate[] = [];
+  inits.forEach(({ declarator, references }) => {
+    const binding = bindingOf(declarator.id);
+    if (binding) {
+      candidates.push({
+        binding,
+        init: declarator.init,
+        references: references.map((reference) => ({
+          binding: bindingOf(reference),
+          name: reference.name,
+        })),
+      });
+    }
+  });
+
+  return { bindingOf, candidates, windowScopedNames };
 };
 
-const containsForbiddenReference = (
-  node: Node,
-  scope: Scope,
-  windowScopedNames: Set<string>,
-  derivedForbiddenBindings: Set<string>,
+/**
+ * Variables whose initializers read a dangerous name, directly or through
+ * another such variable, keyed by binding identity. The references were
+ * resolved once, so the fixed point never walks the program again.
+ */
+const collectDerivedForbiddenBindings = (
+  { candidates, windowScopedNames }: PreevalBindings,
   isIgnoredNode: (node: Node) => boolean
-): boolean =>
-  visit(node, scope, (child, childScope, parent, ancestors) => {
-    if (
-      isIgnoredNode(child) ||
-      child.type !== 'Identifier' ||
-      isInOxcTypeContext(ancestors) ||
-      isInsideTypeof(ancestors) ||
-      isPropertyOnlyIdentifier(child, parent) ||
-      isBindingPosition(child, parent)
-    ) {
-      return false;
-    }
+): Set<OxcBinding> => {
+  const derived = new Set<OxcBinding>();
+  // Parser-cached nodes can be shared between calls, but ignored spans differ.
+  // Keep these immutable subtree results local to this removal plan.
+  const forbiddenIdentifierCache = new WeakMap<Node, boolean>();
+  const isForbiddenReference = ({ binding, name }: InitReference): boolean =>
+    alwaysForbiddenIdentifiers.has(name) ||
+    (binding === null
+      ? forbiddenGlobals.has(name) || windowScopedNames.has(name)
+      : derived.has(binding));
 
-    const bindingKey = getBindingKey(childScope, child.name);
-    return (
-      alwaysForbiddenIdentifiers.has(child.name) ||
-      (forbiddenGlobals.has(child.name) &&
-        !hasBinding(childScope, child.name)) ||
-      (windowScopedNames.has(child.name) &&
-        !hasBinding(childScope, child.name)) ||
-      (bindingKey !== null && derivedForbiddenBindings.has(bindingKey))
-    );
-  });
+  let found = true;
+  while (found) {
+    found = false;
+    for (const { binding, init, references } of candidates) {
+      if (
+        !derived.has(binding) &&
+        (containsForbiddenIdentifier(
+          init,
+          isIgnoredNode,
+          forbiddenIdentifierCache
+        ) ||
+          references.some(isForbiddenReference))
+      ) {
+        derived.add(binding);
+        found = true;
+      }
+    }
+  }
+
+  return derived;
+};
 
 const nameFromModuleExport = (node: Node): string | null => {
   if (node.type === 'Identifier') {
@@ -1166,62 +1127,6 @@ const isComponentTypeMatch = (
 const getClassName = (node: Node): string | null =>
   node.type === 'ClassDeclaration' && node.id ? node.id.name : null;
 
-const isFunctionLikeNode = (node: Node): node is OxcFunctionLikeNode =>
-  node.type === 'FunctionDeclaration' ||
-  node.type === 'FunctionExpression' ||
-  node.type === 'ArrowFunctionExpression';
-
-const isImmediatelyInvokedFunction = (
-  fnNode: Node,
-  ancestors: Node[],
-  fnIndex: number
-): boolean => {
-  // Walk past any ParenthesizedExpression / SequenceExpression wrappers that
-  // sit between the function and its enclosing CallExpression. oxc-parser
-  // preserves ParenthesizedExpression nodes, so `(() => {...})()` shows up
-  // as CallExpression -> ParenthesizedExpression -> ArrowFunctionExpression.
-  let child: Node = fnNode;
-  for (let idx = fnIndex - 1; idx >= 0; idx -= 1) {
-    const ancestor = ancestors[idx];
-    if (
-      ancestor.type === 'ParenthesizedExpression' &&
-      'expression' in ancestor &&
-      ancestor.expression === child
-    ) {
-      child = ancestor;
-      continue;
-    }
-    if (
-      ancestor.type === 'SequenceExpression' &&
-      Array.isArray(ancestor.expressions) &&
-      ancestor.expressions[ancestor.expressions.length - 1] === child
-    ) {
-      child = ancestor;
-      continue;
-    }
-    return ancestor.type === 'CallExpression' && ancestor.callee === child;
-  }
-  return false;
-};
-
-// A reference is "deferred" when it lives inside a function body that is
-// not immediately invoked. Module preeval reads exports without calling
-// them, so deferred references never run and must not be sanitized — that
-// would silently drop the binding (or remove the entire export) and break
-// importers that expect the function to be callable.
-const isInDeferredFunctionScope = (ancestors: Node[]): boolean => {
-  for (let idx = ancestors.length - 1; idx >= 0; idx -= 1) {
-    const ancestor = ancestors[idx];
-    if (!isFunctionLikeNode(ancestor)) {
-      continue;
-    }
-    if (!isImmediatelyInvokedFunction(ancestor, ancestors, idx)) {
-      return true;
-    }
-  }
-  return false;
-};
-
 const findFunctionReplacement = (
   ancestors: Node[]
 ): DangerousCodeEdit | null => {
@@ -1347,62 +1252,31 @@ export const collectDangerousCodeReplacementsWithOxc = (
 
     return false;
   };
-  const derivedForbiddenBindings = new Set<string>();
-  // Parser-cached nodes can be shared between calls, but ignored spans differ.
-  // Keep these immutable subtree results local to this removal plan.
-  const forbiddenIdentifierCache = new WeakMap<Node, boolean>();
   const program = parseOxc(code, filename);
   const imports = collectImportBindings(code, filename, program);
   const componentTypes = getComponentTypes(options);
   const hocs = getHocs(options);
   const hasHocs = Object.keys(hocs).length > 0;
-  const windowScopedNames = windowTokenRe.test(code)
-    ? collectWindowScopedNames(program, isIgnoredNode)
-    : new Set<string>();
+  const bindings = collectPreevalBindings(
+    program,
+    isIgnoredNode,
+    windowTokenRe.test(code)
+  );
+  const { bindingOf, windowScopedNames } = bindings;
+  const derivedForbiddenBindings = collectDerivedForbiddenBindings(
+    bindings,
+    isIgnoredNode
+  );
   const exportedLocalNames = collectExportedLocalNames(program);
 
-  const derivedBindingDiscovery = { found: true };
-  while (derivedBindingDiscovery.found) {
-    derivedBindingDiscovery.found = false;
-
-    visit(program, createScope(null, 'root'), (node, scope) => {
-      if (
-        node.type !== 'VariableDeclarator' ||
-        node.id.type !== 'Identifier' ||
-        !node.init
-      ) {
-        return;
-      }
-
-      const bindingKey = getBindingKey(scope, node.id.name);
-      if (!bindingKey || derivedForbiddenBindings.has(bindingKey)) {
-        return;
-      }
-
-      if (
-        containsForbiddenIdentifier(
-          node.init,
-          isIgnoredNode,
-          forbiddenIdentifierCache
-        ) ||
-        containsForbiddenReference(
-          node.init,
-          scope,
-          windowScopedNames,
-          derivedForbiddenBindings,
-          isIgnoredNode
-        )
-      ) {
-        derivedForbiddenBindings.add(bindingKey);
-        derivedBindingDiscovery.found = true;
-      }
-    });
-  }
-
-  visit(
+  // Bindings come from the walk above, so this walk builds no scopes.
+  type NoScope = { parent: NoScope | null };
+  const noScope: NoScope = { parent: null };
+  visitOxcLexicalScopes(
     program,
-    createScope(null, 'root'),
-    (node, scope, parent, ancestors) => {
+    noScope,
+    () => noScope,
+    (node, _scope, parent, ancestors, runtime) => {
       if (isIgnoredNode(node)) {
         return;
       }
@@ -1464,7 +1338,12 @@ export const collectDangerousCodeReplacementsWithOxc = (
           ? unwrapOxcRuntimeExpression(node.argument, false)
           : null;
       const name = operand?.type === 'Identifier' ? operand.name : null;
-      if (name && ssrCheckFields.has(name) && !hasBinding(scope, name)) {
+      if (
+        operand &&
+        name &&
+        ssrCheckFields.has(name) &&
+        bindingOf(operand) === null
+      ) {
         replacements.push({
           start: node.start,
           end: node.end,
@@ -1487,7 +1366,7 @@ export const collectDangerousCodeReplacementsWithOxc = (
 
       if (
         node.type !== 'Identifier' ||
-        isInOxcTypeContext(ancestors) ||
+        !runtime ||
         isInsideTypeof(ancestors) ||
         isInsideImportDeclaration(ancestors)
       ) {
@@ -1499,13 +1378,11 @@ export const collectDangerousCodeReplacementsWithOxc = (
       }
 
       const isAlwaysForbidden = alwaysForbiddenIdentifiers.has(node.name);
-      const bindingKey = getBindingKey(scope, node.name);
+      const binding = bindingOf(node);
       const isDerivedForbidden =
-        bindingKey !== null && derivedForbiddenBindings.has(bindingKey);
-      const isWindowScoped =
-        windowScopedNames.has(node.name) && !hasBinding(scope, node.name);
-      const isForbiddenGlobal =
-        forbiddenGlobals.has(node.name) && !hasBinding(scope, node.name);
+        binding !== null && derivedForbiddenBindings.has(binding);
+      const isWindowScoped = windowScopedNames.has(node.name) && !binding;
+      const isForbiddenGlobal = forbiddenGlobals.has(node.name) && !binding;
 
       if (
         !isAlwaysForbidden &&
@@ -1535,10 +1412,7 @@ export const collectDangerousCodeReplacementsWithOxc = (
         return;
       }
 
-      if (
-        generatedProcessorHelperNameRe.test(node.name) &&
-        hasBinding(scope, node.name)
-      ) {
+      if (generatedProcessorHelperNameRe.test(node.name) && binding) {
         return;
       }
 
@@ -1553,11 +1427,7 @@ export const collectDangerousCodeReplacementsWithOxc = (
         return;
       }
 
-      if (
-        parent?.type === 'Property' &&
-        parent.value === node &&
-        hasBinding(scope, node.name)
-      ) {
+      if (parent?.type === 'Property' && parent.value === node && binding) {
         return;
       }
 
