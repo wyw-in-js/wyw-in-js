@@ -181,20 +181,27 @@ describe('esbuild watch files', () => {
           resolve(css);
         };
       });
-
-    const result = await esbuild.build({
-      ...buildOptions([plugin]),
-      watch: {
-        onRebuild: (error, rebuilt) => {
-          onRebuild?.(error ? String(error) : getCssText(rebuilt!));
-        },
+    const reportBuilds: esbuild.Plugin = {
+      name: 'report-builds',
+      setup(build) {
+        build.onEnd((result) => {
+          onRebuild?.(
+            result.errors.length
+              ? JSON.stringify(result.errors)
+              : getCssText(result)
+          );
+        });
       },
-    });
+    };
+
+    const context = await esbuild.context(buildOptions([plugin, reportBuilds]));
 
     try {
-      expect(getCssText(result)).toContain('color:blue-light;');
-
       let rebuild = nextRebuild();
+      await context.watch();
+      expect(await rebuild).toContain('color:blue-light;');
+
+      rebuild = nextRebuild();
       writeFileSync(path.join(root, 'src', 'theme.js'), themeSource('red'));
       expect(await rebuild).toContain('color:red-light;');
 
@@ -205,7 +212,7 @@ describe('esbuild watch files', () => {
       );
       expect(await rebuild).toContain('color:red-dark;');
     } finally {
-      result.stop?.();
+      await context.dispose();
     }
   }, 60_000);
 });
