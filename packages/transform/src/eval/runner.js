@@ -624,23 +624,23 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
   // same exports the broker already has cached.
   const sentNamespaceIdentifiers = new Map();
 
-  // The state of each module variant, keyed by the identifier of its
-  // SourceTextModule (the LOAD id with the hash of the variant): the LOAD id,
-  // its own require and dynamic import, the runtime fallbacks it reached and
-  // the identifiers of the modules it linked or imported. variantsByModule
-  // lists the variants of each LOAD id, so that a module reset drops them with
-  // the module.
+  // The state of each module variant: the LOAD id, its own require and
+  // dynamic import, the runtime fallbacks it reached and the states of the
+  // modules it linked or imported. moduleStates gives the state of each
+  // SourceTextModule. variantStates indexes the states of the live variants by
+  // the identifier of their SourceTextModule (the LOAD id with the hash of the
+  // variant), and variantsByModule lists them per LOAD id, so that a module
+  // reset drops them from the index. A dropped state stays with the modules
+  // that linked its variant, so a graph that is reused keeps its records.
+  const moduleStates = new WeakMap();
   const variantStates = new Map();
   const variantsByModule = new Map();
   // Synthetic modules that a runtime fallback loaded, with the file it loaded
   // (null when only a bare id is known).
   const fallbackModules = new WeakMap();
 
-  const ensureVariantState = (id, vid) => {
-    let variant = variantStates.get(vid);
-    if (variant) return variant;
-
-    variant = {
+  const createVariantState = (id, vid) => {
+    const variant = {
       edges: new Set(),
       functions: null,
       moduleId: id,
@@ -655,6 +655,9 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     vids.add(vid);
     return variant;
   };
+
+  const ensureVariantState = (id, vid) =>
+    variantStates.get(vid) ?? createVariantState(id, vid);
 
   const dropVariantStates = (id) => {
     variantsByModule.get(id)?.forEach((vid) => variantStates.delete(vid));
@@ -1261,7 +1264,8 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
             specifier,
             referencingModule.identifier,
             'import',
-            sessionId
+            sessionId,
+            moduleStates.get(referencingModule)
           )
         );
         if (!isSessionActive(sessionId)) return abandonStaleSession();
@@ -1463,12 +1467,13 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
   // Resolution does not depend on the variant of the importer, so it is
   // cached per file; the edge it makes belongs to the importing variant:
   // `importer` is the identifier of the importing module (or of the variant
-  // whose dynamic import asked).
+  // whose dynamic import asked), and `variant` its state.
   resolveModule = async (
     specifier,
     importer,
     kind,
-    sessionId = activeSessionId
+    sessionId = activeSessionId,
+    variant = variantStates.get(String(importer))
   ) => {
     const module = await resolveModuleOfFile(
       specifier,
@@ -1476,7 +1481,6 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       kind,
       sessionId
     );
-    const variant = variantStates.get(String(importer));
     if (variant) {
       if (fallbackModules.has(module)) {
         addRuntimeRecord(
@@ -1485,8 +1489,8 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
           specifier,
           fallbackModules.get(module)
         );
-      } else if (module instanceof vm.SourceTextModule) {
-        variant.edges.add(module.identifier);
+      } else if (moduleStates.has(module)) {
+        variant.edges.add(moduleStates.get(module));
       }
     }
     return module;
@@ -1647,7 +1651,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       }
 
       const vid = toVersionedModuleIdentifier(id, loaded.hash);
-      ensureVariantState(id, vid);
+      const variantState = createVariantState(id, vid);
       const module = new vm.SourceTextModule(
         `${buildPreamble(id, vid)}${loaded.code ?? ''}`,
         {
@@ -1670,11 +1674,13 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
               specifier,
               referencingModule.identifier,
               'dynamic-import',
-              dynamicSessionId
+              dynamicSessionId,
+              moduleStates.get(referencingModule)
             );
           },
         }
       );
+      moduleStates.set(module, variantState);
 
       if (usePrimaryCache) {
         moduleCache.set(id, module);
@@ -1730,7 +1736,13 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
   // `vid` is the identifier of the importing variant, which resolveModule
   // records the edge on; warnings name the module by its LOAD id. onExecute
   // hears of every import with a string specifier, before it resolves.
-  const createDynamicImportFn = (vid, sessionRef, importer, onExecute) => {
+  const createDynamicImportFn = (
+    vid,
+    sessionRef,
+    importer,
+    onExecute,
+    variant
+  ) => {
     return async (specifier) => {
       const sessionId = sessionRef.id;
       if (typeof specifier !== 'string') {
@@ -1764,7 +1776,8 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
         specifier,
         vid,
         'dynamic-import',
-        sessionId
+        sessionId,
+        variant
       );
       if (!isSessionActive(sessionId)) return abandonStaleSession();
       await linkModule(resolved, sessionId);
@@ -1815,26 +1828,31 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
         require: createRequireFn(vid, (specifier, file) =>
           addRuntimeRecord(variant, 'fallback', specifier, file)
         ),
-        dynamicImport: createDynamicImportFn(vid, sessionRef, id, (specifier) =>
-          addRuntimeRecord(variant, 'dynamic-import', specifier, null)
+        dynamicImport: createDynamicImportFn(
+          vid,
+          sessionRef,
+          id,
+          (specifier) =>
+            addRuntimeRecord(variant, 'dynamic-import', specifier, null),
+          variant
         ),
       };
     }
     return variant.functions;
   };
 
-  // Walks the linked graph of `rootIdentifier` over the edges of its variants,
+  // Walks the linked graph of `rootModule` over the edges of its variants,
   // modules reused from earlier evaluations included. Returns the runtime
   // records of every variant on the way, and the LOAD ids of the modules that
   // have a fallback at or below them.
-  const collectRuntimeFallbacks = (rootIdentifier) => {
-    const visited = new Map();
-    const queue = [rootIdentifier];
+  const collectRuntimeFallbacks = (rootModule) => {
+    const visited = new Set();
+    const root = moduleStates.get(rootModule);
+    const queue = root ? [root] : [];
     for (let index = 0; index < queue.length; index += 1) {
-      const vid = queue[index];
-      const variant = visited.has(vid) ? undefined : variantStates.get(vid);
-      if (variant) {
-        visited.set(vid, variant);
+      const variant = queue[index];
+      if (!visited.has(variant)) {
+        visited.add(variant);
         variant.edges.forEach((edge) => queue.push(edge));
       }
     }
@@ -1842,18 +1860,17 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     const importers = new Map();
     const runtimeDependencies = [];
     const marked = [];
-    visited.forEach((variant, vid) => {
+    visited.forEach((variant) => {
       variant.edges.forEach((edge) => {
-        if (!visited.has(edge)) return;
         if (!importers.has(edge)) importers.set(edge, []);
-        importers.get(edge).push(vid);
+        importers.get(edge).push(variant);
       });
       let hasFallback = false;
       variant.records.forEach((record) => {
         runtimeDependencies.push(record);
         if (record.kind === 'fallback') hasFallback = true;
       });
-      if (hasFallback) marked.push(vid);
+      if (hasFallback) marked.push(variant);
     });
 
     const markedSet = new Set(marked);
@@ -1866,7 +1883,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     }
 
     const runtimeFallbackModules = Array.from(
-      new Set(marked.map((vid) => visited.get(vid).moduleId))
+      new Set(marked.map((variant) => variant.moduleId))
     );
     return { runtimeDependencies, runtimeFallbackModules };
   };
@@ -2018,7 +2035,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     const { debugEvalFiles, modules } = collectModuleExports();
     const preval = getPrevalValues(id, module);
     // After the values: a lazy value of `__wywPreval` may reach a fallback.
-    const fallbacks = collectRuntimeFallbacks(module.identifier);
+    const fallbacks = collectRuntimeFallbacks(module);
 
     const debugPreval = preval?.debugPreval;
     if (debugEvalFiles && debugPreval && Object.keys(debugPreval).length) {
