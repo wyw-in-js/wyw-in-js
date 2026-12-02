@@ -310,6 +310,13 @@ module.exports = {
     - Each override value is one of:
 
       - `mock`: replace the resolved target for the import (raw `source` stays intact).
+
+        A mock that starts with `.` is relative to `root` when it is set. A mock is resolved from the importing file
+        first, so the `imports` field (`#name`) and the self-reference of the importer's package work; then from the
+        files that imported it, with `.js`, `.ts`, `.jsx`, `.tsx` and `index` files tried. When export conditions are
+        configured (`conditionNames` or `oxcOptions.resolver.conditionNames`), the first step uses them. A mock that
+        names the import itself (e.g. `{ react: { mock: 'react' } }`) keeps Node's default conditions.
+
       - `noShake`: disable tree-shaking for this import (forces `only=['*']`).
       - `unknown`: controls behavior when an import reaches eval-time native resolver fallback (`warn` by default).
 
