@@ -10,21 +10,27 @@ import vm from 'node:vm';
 import path from 'node:path';
 import NativeModule, { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { Minimatch } from 'minimatch';
 // The `eval` subpath of the shared package keeps the runner startup light. The
 // lint resolver does not read package `exports`; Node resolves it.
 /* eslint-disable import/no-unresolved */
 import {
+  DEFAULT_EVAL_OPTIONS,
   EVAL_LOAD_CACHE_SIZE,
   EVAL_RESOLVE_CACHE_SIZE,
   LruCache,
   canonicalizeForHash,
+  createNativeResolver,
   decodeGlobals,
   deserializeError,
   deserializeValue,
+  findImportOverride,
+  getNativeFallbackPolicy,
   isBuiltinSpecifier,
   isFeatureEnabled,
   isPlainObject,
+  normalizeResolvedId,
+  resolveFromImporter,
+  resolveMockSpecifier,
   serializeError,
   serializePreval,
   serializeValue,
@@ -135,125 +141,10 @@ export const isBarePackageSubpath = (id) => {
   return id.includes('/');
 };
 
-// Resolves `specifier` from `importerFile` like require.resolve, but with the
-// export conditions the broker sent in INIT for this edge kind, so a specifier
-// the runner resolves on its own lands where the broker would resolve it.
-// Without configured conditions Node's defaults apply, as they always did.
-export const resolveFromImporter = (
-  specifier,
-  importerFile,
-  kind,
-  evalOptions,
-  nodeRequire = null
-) => {
-  const conditions =
-    kind === 'require'
-      ? evalOptions.conditions?.require
-      : evalOptions.conditions?.import;
-  if (!conditions) {
-    const importerRequire =
-      nodeRequire ?? createRequire(pathToFileURL(importerFile).href);
-    return importerRequire.resolve(specifier);
-  }
-
-  const parent = {
-    id: importerFile,
-    filename: importerFile,
-    paths: NativeModule._nodeModulePaths(path.dirname(importerFile)),
-  };
-  const options = { conditions: new Set(conditions) };
-  try {
-    return NativeModule._resolveFilename(specifier, parent, false, options);
-  } catch (error) {
-    // A conditional wildcard export such as "./src/*" may map to an
-    // extensionless target, so retry the known extensions. Only for
-    // extensionless relative, absolute and package subpath ids: guessing an
-    // extension for a package root such as "@scope/pkg" would name another
-    // package ("@scope/pkg.js").
-    const canRetry =
-      error?.code === 'MODULE_NOT_FOUND' &&
-      path.extname(specifier) === '' &&
-      (specifier.startsWith('.') ||
-        path.isAbsolute(specifier) ||
-        isBarePackageSubpath(specifier));
-    if (!canRetry) throw error;
-
-    const extensions = evalOptions.extensions ?? [];
-    for (let index = 0; index < extensions.length; index += 1) {
-      try {
-        return NativeModule._resolveFilename(
-          `${specifier}${extensions[index]}`,
-          parent,
-          false,
-          options
-        );
-      } catch {
-        // Try the next extension.
-      }
-    }
-    throw error;
-  }
-};
-
-const normalizeResolvedId = (
-  resolvedId,
-  specifier,
-  importer,
-  evalOptions,
-  kind
-) => {
-  const stripped = stripQueryAndHash(resolvedId);
-  if (!stripped) return resolvedId;
-  if (path.extname(stripped)) return resolvedId;
-
-  const isFileSpecifier =
-    specifier.startsWith('.') || path.isAbsolute(specifier);
-  if (!isFileSpecifier && !path.isAbsolute(stripped)) {
-    return resolvedId;
-  }
-
-  let candidate = stripped;
-  if (!path.isAbsolute(candidate)) {
-    if (!importer) {
-      return resolvedId;
-    }
-    const importerFile = stripQueryAndHash(importer);
-    candidate = path.resolve(path.dirname(importerFile), candidate);
-  }
-
-  const suffix = resolvedId.slice(stripped.length);
-  const resolvedExtensions = evalOptions.extensions ?? [];
-  for (let index = 0; index < resolvedExtensions.length; index += 1) {
-    const ext = resolvedExtensions[index];
-    const fileCandidate = `${candidate}${ext}`;
-    if (fs.existsSync(fileCandidate)) {
-      return `${fileCandidate}${suffix}`;
-    }
-
-    const indexCandidate = path.join(candidate, `index${ext}`);
-    if (fs.existsSync(indexCandidate)) {
-      return `${indexCandidate}${suffix}`;
-    }
-  }
-
-  if (importer) {
-    try {
-      const resolved = resolveFromImporter(
-        stripQueryAndHash(specifier),
-        stripQueryAndHash(importer),
-        kind,
-        evalOptions
-      );
-      if (resolved && resolved !== stripped) {
-        return `${resolved}${suffix}`;
-      }
-    } catch {
-      // ignore fallback failures
-    }
-  }
-
-  return resolvedId;
-};
+// The runner resolves what it reaches itself (a require() of evaluated code, a
+// bare external id, a mock) with the same function the broker uses for mocks;
+// the eval-runner-core tests call it through this module.
+export { resolveFromImporter };
 
 const isNodeModulesId = (id) => {
   if (!id) return false;
@@ -268,55 +159,6 @@ const mergeOnly = (current, next) => {
     return ['*'];
   }
   return Array.from(new Set([...current, ...next]));
-};
-
-const toCanonicalFileKey = (resolved, root) => {
-  const rootDir = root ? path.resolve(root) : process.cwd();
-  const normalizedResolved = path.resolve(resolved);
-  let relative = path.relative(rootDir, normalizedResolved);
-
-  if (path.sep !== path.posix.sep) {
-    relative = relative.split(path.sep).join(path.posix.sep);
-  }
-
-  if (!relative.startsWith('.')) {
-    relative = `./${relative}`;
-  }
-
-  return relative;
-};
-
-const toImportKey = ({ source, resolved, root }) => {
-  const isFileImport = source.startsWith('.') || path.isAbsolute(source);
-  if (isFileImport && resolved) {
-    return { key: toCanonicalFileKey(resolved, root), kind: 'file' };
-  }
-  return { key: source, kind: 'package' };
-};
-
-const minimatchOptions = {
-  dot: true,
-  nocomment: true,
-  nonegate: true,
-};
-
-const compileImportOverrides = (importOverrides) => {
-  const matchers = Object.entries(importOverrides)
-    .map(([pattern, override]) => ({
-      matcher: new Minimatch(pattern, minimatchOptions),
-      override,
-      pattern,
-    }))
-    .sort((a, b) => b.pattern.length - a.pattern.length);
-
-  return { matchers };
-};
-
-const resolveMockSpecifier = ({ mock, importer, root }) => {
-  const specifier =
-    mock.startsWith('.') && root ? path.resolve(root, mock) : mock;
-  const nodeRequire = createRequire(pathToFileURL(importer).href);
-  return nodeRequire.resolve(specifier);
 };
 
 const isFullModuleLoad = (loaded) =>
@@ -682,31 +524,14 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     };
   };
 
-  const compiledOverridesCache = new WeakMap();
-
-  const getImportOverride = (importOverrides, key) => {
-    if (!importOverrides) return undefined;
-    const direct = importOverrides[key];
-    if (direct) return direct;
-
-    let compiled = compiledOverridesCache.get(importOverrides);
-    if (!compiled) {
-      compiled = compileImportOverrides(importOverrides);
-      compiledOverridesCache.set(importOverrides, compiled);
-    }
-
-    return compiled.matchers.find(({ matcher }) => matcher.match(key))
-      ?.override;
-  };
-
   const state = {
     context: null,
     teardown: null,
     happyDomEnabled: null,
     globalsSignature: null,
     evalOptions: {
-      errors: 'strict',
-      require: 'warn-and-run',
+      errors: DEFAULT_EVAL_OPTIONS.errors,
+      require: DEFAULT_EVAL_OPTIONS.require,
       globals: {},
       importOverrides: undefined,
       root: undefined,
@@ -716,6 +541,54 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     debugEvalFiles: false,
     entrypoint: 'eval-runner',
   };
+
+  // Oxc's resolver, for the specifiers the runner resolves itself with the
+  // configured export conditions. `oxc-resolver` is loaded on the first such
+  // resolution; its factories are cached by their options for the life of the
+  // runner.
+  let nativeResolver = null;
+  const nativeResolve = (params) => {
+    if (!nativeResolver) {
+      const { ResolverFactory } = createRequire(import.meta.url)(
+        'oxc-resolver'
+      );
+      nativeResolver = createNativeResolver(
+        (options) => new ResolverFactory(options)
+      );
+    }
+    return nativeResolver.resolve(params);
+  };
+
+  const resolveFromImporterFile = (
+    specifier,
+    importerFile,
+    kind,
+    nodeRequire
+  ) =>
+    resolveFromImporter(specifier, importerFile, kind, state.evalOptions, {
+      nativeResolve,
+      nodeRequire,
+    });
+
+  // Normalizes an id from the broker the way the broker does: the runner's own
+  // resolution stands in for the broker's native resolver.
+  const normalizeEvalId = (resolvedId, specifier, importer, kind) =>
+    normalizeResolvedId(
+      resolvedId,
+      { importer, kind, specifier },
+      {
+        extensions: state.evalOptions.extensions ?? [],
+        native: (request) => {
+          const file = stripQueryAndHash(request.specifier);
+          const resolved = resolveFromImporterFile(
+            file,
+            request.importer,
+            request.kind
+          );
+          return `${resolved}${request.specifier.slice(file.length)}`;
+        },
+      }
+    );
 
   const moduleCache = new LruCache(EVAL_LOAD_CACHE_SIZE);
   const moduleHashes = new Map();
@@ -899,14 +772,13 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
 
   const warnedRequires = new Set();
 
-  const getEvalRequireOverride = (specifier, resolved) => {
-    const keyInfo = toImportKey({
-      source: specifier,
+  const getEvalRequireOverride = (specifier, resolved) =>
+    findImportOverride({
+      importOverrides: state.evalOptions.importOverrides,
       resolved,
       root: state.evalOptions.root,
-    });
-    return getImportOverride(state.evalOptions.importOverrides, keyInfo.key);
-  };
+      source: specifier,
+    }).override;
 
   // Decides whether eval is allowed to pull a real runtime dependency in, and
   // reports it when it is. Shared by the require() fallback and by the import()
@@ -919,13 +791,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     override,
     mockTarget = null,
   }) => {
-    const basePolicy =
-      state.evalOptions.require === 'warn-and-run' ? 'warn' : 'error';
-    let policy = override?.unknown ?? (override ? 'allow' : basePolicy);
-    if (state.evalOptions.require === 'off' && policy !== 'error') {
-      policy = 'error';
-    }
-
+    const policy = getNativeFallbackPolicy(state.evalOptions.require, override);
     if (policy === 'error') {
       throw new Error(
         [
@@ -1033,38 +899,28 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
           added.push(ext);
         });
 
-        let resolved = hasResolvedOverride
+        const resolved = hasResolvedOverride
           ? stripQueryAndHash(resolvedOverride)
-          : resolveFromImporter(
+          : resolveFromImporterFile(
               stripQueryAndHash(specifier),
               importerFile,
               'require',
-              state.evalOptions,
               nodeRequire
             );
-
-        const isFileSpecifier =
-          specifier.startsWith('.') || path.isAbsolute(specifier);
-        if (
-          isFileSpecifier &&
-          path.extname(specifier) === '' &&
-          resolved.endsWith('.cjs')
-        ) {
-          const candidate = `${resolved.slice(0, -4)}.js`;
-          if (fs.existsSync(candidate)) {
-            resolved = candidate;
-          }
-        }
 
         const override = getEvalRequireOverride(specifier, resolved);
 
         let finalResolved = resolved;
         if (override?.mock) {
           finalResolved = resolveMockSpecifier({
-            mock: override.mock,
             importer: importerFile,
+            kind: 'require',
+            mock: override.mock,
+            nativeResolve,
+            options: state.evalOptions,
             root: state.evalOptions.root,
-            stack: [importerFile],
+            source: specifier,
+            stack: [importerFile, state.entrypoint],
           });
         }
 
@@ -1125,11 +981,10 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     // as a bare id. Dynamic import resolves bare ids relative to this runner,
     // unlike the old createRequire(importer) path, so resolve the id from the
     // evaluated importer before switching loaders.
-    const importerResolved = resolveFromImporter(
+    const importerResolved = resolveFromImporterFile(
       target,
       stripQueryAndHash(importer),
-      kind,
-      state.evalOptions
+      kind
     );
     if (path.isAbsolute(importerResolved)) {
       return {
@@ -1424,11 +1279,10 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
         );
       }
 
-      const normalized = normalizeResolvedId(
+      const normalized = normalizeEvalId(
         cached.resolvedId,
         specifier,
         importerId,
-        state.evalOptions,
         kind
       );
       const treatExternal = shouldLoadAsExternalModule(
@@ -1474,13 +1328,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       }
 
       const normalized = resolved.resolvedId
-        ? normalizeResolvedId(
-            resolved.resolvedId,
-            specifier,
-            importerId,
-            state.evalOptions,
-            kind
-          )
+        ? normalizeEvalId(resolved.resolvedId, specifier, importerId, kind)
         : resolved.resolvedId;
       if (env.WYW_DEBUG_EVAL_RESOLVE) {
         writeStderr(

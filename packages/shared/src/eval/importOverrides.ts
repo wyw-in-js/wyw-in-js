@@ -223,19 +223,22 @@ export function findImportOverride({
 }
 
 /**
- * What to do when an eval-time import reached the native fallback: an
- * override that does not set `unknown` already covers the import; otherwise
- * `eval.require` decides, and `require: 'off'` always errors.
+ * What to do when an eval-time import reached the native fallback:
+ * `require: 'off'` always errors, even for a matching override; otherwise an
+ * override that does not set `unknown` already covers the import, and
+ * `eval.require` decides for the rest.
  */
 export function getNativeFallbackPolicy(
   require: EvalRequireMode | undefined,
   override: ImportOverride | undefined
 ): 'allow' | 'error' | 'warn' {
+  if (require === 'off') {
+    return 'error';
+  }
+
   if (override && override.unknown === undefined) {
     return 'allow';
   }
 
-  const basePolicy = require === 'warn-and-run' ? 'warn' : 'error';
-  const policy = override?.unknown ?? basePolicy;
-  return require === 'off' && policy !== 'error' ? 'error' : policy;
+  return override?.unknown ?? (require === 'warn-and-run' ? 'warn' : 'error');
 }
