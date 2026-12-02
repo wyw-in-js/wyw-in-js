@@ -1,4 +1,5 @@
 import * as actualShared from '@wyw-in-js/shared';
+import type { HostWarning } from '@wyw-in-js/transform';
 
 import {
   createFakeHostSessions,
@@ -88,6 +89,22 @@ const byCode =
   (answers: Record<string, Answer>): Answer =>
   (call) =>
     answers[call.file.code](call);
+
+// Rollup's `this.load`: a module's code after the transforms of the graph.
+const loadFromRollup = () =>
+  jest.fn(async ({ id }: { id: string }) => ({
+    id,
+    code: `rollup code of ${id}`,
+  }));
+
+const pipelineWarning = (message: string): HostWarning => ({
+  filename: null,
+  message,
+  severity: 'warning',
+  source: 'pipeline',
+});
+
+const messagesOf = (warn: jest.Mock) => warn.mock.calls.map(([text]) => text);
 
 describe('@wyw-in-js/rollup serializeTransform', () => {
   beforeEach(() => {
@@ -288,7 +305,6 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
       await plugin.buildEnd!.call(ctx);
       await plugin.transform!.call(ctx, 'entry', '/abs/entry.ts');
 
-      expect(fake.sessions.map(({ closed }) => closed)).toEqual([true, false]);
       expect(loadsOfEntry).toEqual([
         undefined,
         'export const color = "transformed";',
@@ -330,20 +346,25 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
   it('omits dependency loading when the Rollup context has no load API', async () => {
     const { default: wywInJS } = await import('../index');
     const plugin = wywInJS({ serializeTransform: false });
-    fake.answerOnce(async ({ file }) => unstyled(file.code));
+    let offeredLoad: unknown = 'not-called';
+    fake.answerOnce(async (call) => {
+      offeredLoad = call.input.bundler.load;
+      return unstyled(call.file.code);
+    });
 
-    await plugin.transform!.call(
-      {
-        meta: { rollupVersion: '1.32.1' },
-        resolve: jest.fn(async () => null),
-        warn: jest.fn(),
-      } as any,
-      'console.log("test")',
-      '/abs/entry.ts'
-    );
-
-    expect(fake.sessions).toHaveLength(1);
-    expect(fake.sessions[0].input.bundler.load).toBeUndefined();
+    await expect(
+      plugin.transform!.call(
+        {
+          meta: { rollupVersion: '1.32.1' },
+          resolve: jest.fn(async () => null),
+          warn: jest.fn(),
+        } as any,
+        'console.log("test")',
+        '/abs/entry.ts'
+      )
+    ).resolves.toEqual({ code: 'console.log("test")', map: null });
+    // Without a loader of the bundler the session reads dependencies from disk.
+    expect(offeredLoad).toBeUndefined();
   });
 
   it('bypasses serialization for Rollup dependency loads triggered by the parent transform', async () => {
@@ -366,10 +387,11 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
       };
     });
 
+    let loadedByEntry: unknown = 'not-called';
     fake.answerOnce(async (call) => {
       calls.push('entry:start');
       const resolved = await resolveDependency(call, './dep');
-      await loadDependency(call, resolved!, './dep');
+      loadedByEntry = await loadDependency(call, resolved!, './dep');
       calls.push('entry:end');
 
       return unstyled(call.file.code);
@@ -383,12 +405,9 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
     await plugin.transform!.call(ctx, 'console.log("test")', '/abs/entry.ts');
 
     expect(calls).toEqual(['entry:start', 'dependency', 'entry:end']);
-    // The dependency is transformed by the session of its parent's graph.
-    expect(fake.sessions).toHaveLength(1);
-    expect(fake.sessions[0].calls.map(({ file }) => file.filename)).toEqual([
-      '/abs/entry.ts',
-      '/abs/dep.ts',
-    ]);
+    // The dependency was changed in the graph of its parent: the code Rollup
+    // gives for it is not handed back as its source.
+    expect(loadedByEntry).toBeUndefined();
   });
 
   it('promotes a prequeued dependency without releasing unrelated transforms', async () => {
@@ -474,26 +493,47 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
     const { default: wywInJS } = await import('../index');
     const plugin = wywInJS({ serializeTransform: false });
     const graphContext = createContext();
-    // Rollup shallow-copies its base PluginContext for every transform hook.
-    const firstTransformContext = { ...graphContext };
-    const secondTransformContext = { ...graphContext };
+    graphContext.load = loadFromRollup();
+    // Rollup shallow-copies its base PluginContext for every transform hook,
+    // and the copy warns about the module of its hook.
+    const firstTransformContext = { ...graphContext, warn: jest.fn() };
+    const secondTransformContext = { ...graphContext, warn: jest.fn() };
+    let loadedByEntry: unknown = 'not-called';
+    fake.answer = byCode({
+      async dependency({ context, input }) {
+        input.onWarning?.(pipelineWarning('a line of the dependency'), context);
+        return unstyled('export const color = "transformed";');
+      },
+      async entry(call) {
+        loadedByEntry = await loadDependency(call, '/abs/dep.ts', './dep');
+        call.input.onWarning?.(
+          pipelineWarning('a line of the entry'),
+          call.context
+        );
+        return unstyled('export {};');
+      },
+    });
 
     await plugin.buildStart!.call(graphContext);
     await plugin.transform!.call(
       firstTransformContext,
-      'export {}',
-      '/abs/a.ts'
+      'dependency',
+      '/abs/dep.ts'
     );
     await plugin.transform!.call(
       secondTransformContext,
-      'export {}',
-      '/abs/b.ts'
+      'entry',
+      '/abs/entry.ts'
     );
 
-    expect(fake.sessions).toHaveLength(1);
-    expect(fake.sessions[0].calls.map(({ context }) => context)).toEqual([
-      firstTransformContext,
-      secondTransformContext,
+    // The session of the graph changed the dependency in the first hook, so
+    // the second does not take the code Rollup gives for it as its source.
+    expect(loadedByEntry).toBeUndefined();
+    expect(messagesOf(firstTransformContext.warn)).toEqual([
+      'a line of the dependency',
+    ]);
+    expect(messagesOf(secondTransformContext.warn)).toEqual([
+      'a line of the entry',
     ]);
   });
 
@@ -503,6 +543,7 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
     const sharedMeta = { rollupVersion: '4.0.0' };
     const firstContext = createContext(new Map(), sharedMeta);
     const secondContext = createContext(new Map(), sharedMeta);
+    secondContext.load = loadFromRollup();
 
     await Promise.all([
       plugin.buildStart!.call(firstContext),
@@ -514,27 +555,45 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
     ]);
 
     expect(maxActiveTransforms).toBe(2);
-    expect(
-      fake.sessions.map(({ calls }) => calls.map(({ file }) => file.filename))
-    ).toEqual([['/abs/a.ts'], ['/abs/b.ts']]);
+
+    // The second graph changed only b.ts: the code Rollup gives for a.ts is
+    // still its source there.
+    const loadsOfEntry: unknown[] = [];
+    fake.answerOnce(async (call) => {
+      loadsOfEntry.push(await loadDependency(call, '/abs/a.ts', './a'));
+      loadsOfEntry.push(await loadDependency(call, '/abs/b.ts', './b'));
+      return unstyled(call.file.code);
+    });
+    await plugin.transform!.call(secondContext, 'entry', '/abs/entry.ts');
+
+    expect(loadsOfEntry).toEqual(['rollup code of /abs/a.ts', undefined]);
   });
 
   it('retires graph state at closeBundle before the context is reused', async () => {
     const { default: wywInJS } = await import('../index');
     const plugin = wywInJS({ serializeTransform: false });
     const ctx = createContext();
+    ctx.load = loadFromRollup();
 
     await plugin.buildStart!.call(ctx);
     await plugin.transform!.call(ctx, 'export {}', '/abs/a.ts');
     await plugin.closeBundle!.call(ctx);
-    expect(fake.sessions.map(({ closed }) => closed)).toEqual([true]);
 
-    await plugin.transform!.call(ctx, 'export {}', '/abs/b.ts');
+    let loadedAfterClose: unknown = 'not-called';
+    fake.answerOnce(async (call) => {
+      loadedAfterClose = await loadDependency(call, '/abs/a.ts', './a');
+      return styled('export const b = 1;', '.b{color:blue}');
+    });
 
-    expect(fake.sessions.map(({ closed }) => closed)).toEqual([true, false]);
-    expect(fake.sessions[1].calls.map(({ file }) => file.filename)).toEqual([
-      '/abs/b.ts',
-    ]);
+    // A closed session rejects every call: the transform after the close runs
+    // on a new one, which did not change a.ts.
+    await expect(
+      plugin.transform!.call(ctx, 'export {}', '/abs/b.ts')
+    ).resolves.toEqual({
+      code: 'export const b = 1;\nimport "/abs/b_slug.css";\n',
+      map: null,
+    });
+    expect(loadedAfterClose).toBe('rollup code of /abs/a.ts');
   });
 
   it.each([

@@ -3,6 +3,8 @@
  * plugin calls. It runs no pipeline: each call gets the output its test
  * answers, and an answer may call the callbacks the plugin gave the session
  * (`bundler.resolve`, `bundler.load`, `onWarning`) the way the engine does.
+ * It keeps no record of its sessions and calls: a test checks what the plugin
+ * gives Rollup. Like the real session, a closed one rejects every call.
  *
  * `jest.mock` in bun applies to the whole test process, and the first factory
  * of a module fixes its export names, so every file of this package mocks
@@ -17,17 +19,10 @@ import type {
   HostSessionInput,
 } from '@wyw-in-js/transform';
 
-export type FakeSession = {
-  calls: FakeCall[];
-  closed: boolean;
-  input: HostSessionInput<any>;
-};
-
 export type FakeCall = {
   context: any;
   file: HostFile;
   input: HostSessionInput<any>;
-  session: FakeSession;
 };
 
 /** What a call returns; the rest of the output is the input, unchanged. */
@@ -36,8 +31,6 @@ export type Answer = (call: FakeCall) => Promise<Partial<HostOutput>>;
 export type FakeHostSessions = {
   /** Answers the calls that `answerOnce` did not take. */
   answer: Answer;
-  /** Every session the plugin opened, in order. */
-  sessions: FakeSession[];
   /** Answers the next call; queued answers go first, in order. */
   answerOnce(answer: Answer): void;
   createHostSession(input: HostSessionInput<any>): HostSession<any>;
@@ -77,32 +70,27 @@ export const createFakeHostSessions = (): FakeHostSessions => {
       queued.push(answer);
     },
     createHostSession(input) {
-      const session: FakeSession = { calls: [], closed: false, input };
-      fake.sessions.push(session);
+      let closed = false;
 
       return {
         async close() {
-          session.closed = true;
+          closed = true;
         },
         invalidate: () => [],
         async transform(file, context) {
-          if (session.closed) {
+          if (closed) {
             throw new Error('[wyw-in-js] The host session is closed');
           }
 
-          const call: FakeCall = { context, file, input, session };
-          session.calls.push(call);
           const answer = queued.shift() ?? fake.answer;
-          return toOutput(file, await answer(call));
+          return toOutput(file, await answer({ context, file, input }));
         },
       };
     },
     reset() {
       queued.length = 0;
       fake.answer = unchanged;
-      fake.sessions.length = 0;
     },
-    sessions: [],
   };
 
   return fake;

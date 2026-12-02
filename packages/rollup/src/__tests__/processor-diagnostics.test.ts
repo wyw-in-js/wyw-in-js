@@ -1,5 +1,5 @@
 import * as actualTransform from '@wyw-in-js/transform';
-import type { HostWarning } from '@wyw-in-js/transform';
+import type { HostSessionInput, HostWarning } from '@wyw-in-js/transform';
 
 import {
   createFakeHostSessions,
@@ -102,7 +102,9 @@ describe('@wyw-in-js/rollup processor diagnostics', () => {
     const { default: wywInJS } = await loadWywInJS();
     const plugin = wywInJS({ serializeTransform: false });
     const failure = new Error('evaluation failed');
+    let onWarning: HostSessionInput<unknown>['onWarning'];
     fake.answer = async ({ context, input }) => {
+      ({ onWarning } = input);
       input.onWarning?.(pipelineWarning('A line of the failed call'), context);
       throw failure;
     };
@@ -115,10 +117,7 @@ describe('@wyw-in-js/rollup processor diagnostics', () => {
       await expect(
         plugin.transform!.call(ctx as any, 'code', '/abs/src/entry.ts')
       ).rejects.toBe(failure);
-      fake.sessions[0].input.onWarning?.(
-        pipelineWarning('A line before any call'),
-        undefined
-      );
+      onWarning?.(pipelineWarning('A line before any call'), undefined);
 
       expect(messagesOf(ctx.warn)).toEqual(['A line of the failed call']);
       expect(consoleWarn.mock.calls).toEqual([['A line before any call']]);

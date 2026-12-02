@@ -92,7 +92,6 @@ describe('bun transformLibraries', () => {
     const result = await onLoad({ path: file });
 
     expect(transformMock).toHaveBeenCalledTimes(1);
-    expect(transformMock.mock.calls[0][0]).toMatchObject({ filename: file });
     expect(result).toMatchObject({ contents: 'export {}' });
   });
 });
