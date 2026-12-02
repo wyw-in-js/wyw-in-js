@@ -28,6 +28,21 @@ export type {
 export type { EncodedGlobal } from './eval/globals';
 export { EVAL_LOAD_CACHE_SIZE, EVAL_RESOLVE_CACHE_SIZE } from './eval/limits';
 export { LruCache } from './eval/lru';
+export {
+  createNativeResolver,
+  expandNativeResolverConditions,
+  resolveFromImporter,
+} from './eval/nativeResolver';
+export type {
+  CreateNativeResolverFactory,
+  ImporterResolveConditions,
+  ImporterResolveOptions,
+  ImporterResolvers,
+  NativeResolver,
+  NativeResolverFactory,
+  NativeResolverOptions,
+  NativeResolverParams,
+} from './eval/nativeResolver';
 export { deserializeError, serializeError } from './eval/serializeError';
 export type { SerializedError } from './eval/serializeError';
 export {
