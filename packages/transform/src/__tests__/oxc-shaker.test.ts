@@ -4936,3 +4936,180 @@ describe('shakeOxcToESM outer binding reassignments', () => {
     expect(value).toBe(1);
   });
 });
+
+const evaluateShaken = (code: string): Record<string, unknown> => {
+  const emitted = emitOxcCommonJS(code, filename);
+  const module = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(emitted.code, { exports: module.exports, module });
+  return module.exports;
+};
+
+describe('shaker over TypeScript enum initializers', () => {
+  it('keeps an outer binding that an exported enum member reads', () => {
+    const { code } = run(
+      ['Flags'],
+      `
+        const seed = 2;
+        const unused = 1;
+        export enum Flags { Dev = seed }
+      `
+    );
+
+    expect(code).toContain('const seed = 2');
+    expect(code).not.toContain('const unused');
+    expect(evaluateShaken(code).Flags).toMatchObject({ Dev: 2 });
+  });
+
+  it('keeps an outer binding that an enum member read by __wywPreval reads', () => {
+    const { code } = run(
+      ['__wywPreval'],
+      `
+        const seed = 2;
+        const unused = 1;
+        enum Flags { Dev = seed }
+        export const __wywPreval = { dev: () => Flags.Dev };
+      `
+    );
+
+    expect(code).toContain('const seed = 2');
+    expect(code).not.toContain('const unused');
+    const preval = evaluateShaken(code).__wywPreval as { dev: () => unknown };
+    expect(preval.dev()).toBe(2);
+  });
+
+  it.each([
+    ['a plain member', 'A = 2'],
+    ['a string member', "'A' = 2"],
+    ['a computed template member', '[`A`] = 2'],
+    ['a computed string member', "['A'] = 2"],
+  ])(
+    'drops an outer const named like %s that another member reads',
+    (_description, member) => {
+      const { code } = run(
+        ['E'],
+        `
+          const A = 'outer';
+          const unused = 1;
+          export enum E { ${member}, B = A }
+        `
+      );
+
+      expect(code).toContain(`export enum E { ${member}, B = A }`);
+      expect(code).not.toContain('const A');
+      expect(code).not.toContain('const unused');
+    }
+  );
+
+  it.each([
+    [
+      'a member declared in a later declaration',
+      `
+        const A = make();
+        const unused = 1;
+        export enum E { B = A }
+        export enum E { A = 2 }
+      `,
+    ],
+    [
+      'a member declared in an earlier declaration',
+      `
+        const A = make();
+        const unused = 1;
+        export enum E { A = 2 }
+        export enum E { B = A }
+      `,
+    ],
+    [
+      'a member that shadows an import',
+      `
+        import { A } from './a';
+        const unused = 1;
+        export enum E { B = A }
+        export enum E { A = 2 }
+      `,
+    ],
+  ])(
+    'drops the outer binding that %s of a merged enum shadows',
+    (_description, input) => {
+      const { code } = run(['E'], input);
+
+      expect(code).toContain('export enum E { B = A }');
+      expect(code).toContain('export enum E { A = 2 }');
+      expect(code).not.toContain('const A');
+      expect(code).not.toContain("from './a'");
+      expect(code).not.toContain('const unused');
+    }
+  );
+
+  it('keeps an outer binding that a later declaration of a merged enum reads', () => {
+    const { code } = run(
+      ['E'],
+      `
+        const seed = 2;
+        const unused = 1;
+        export enum E { A = 1 }
+        export enum E { B = seed }
+      `
+    );
+
+    expect(code).toContain('const seed = 2');
+    expect(code).not.toContain('const unused');
+    expect(evaluateShaken(code).E).toMatchObject({ A: 1, B: 2 });
+  });
+});
+
+describe('shaker over TypeScript namespace bodies', () => {
+  it('keeps an outer binding that a namespace body assigns from', () => {
+    const { code } = run(
+      ['theme'],
+      `
+        const seed = 'red';
+        const unused = 1;
+        export const theme = {};
+        namespace N { theme.color = seed; }
+      `
+    );
+
+    expect(code).toContain("const seed = 'red'");
+    expect(code).toContain('namespace N');
+    expect(code).not.toContain('const unused');
+    expect(evaluateShaken(code).theme).toEqual({ color: 'red' });
+  });
+
+  it('keeps an outer binding that a namespace body assigns from for __wywPreval', () => {
+    const { code } = run(
+      ['__wywPreval'],
+      `
+        const seed = 'red';
+        const unused = 1;
+        const theme = { color: 'none' };
+        namespace N { theme.color = seed; }
+        export const __wywPreval = { color: () => theme.color };
+      `
+    );
+
+    expect(code).toContain("const seed = 'red'");
+    expect(code).toContain('namespace N');
+    expect(code).not.toContain('const unused');
+    const preval = evaluateShaken(code).__wywPreval as {
+      color: () => unknown;
+    };
+    expect(preval.color()).toBe('red');
+  });
+
+  it('keeps an outer binding that a namespace body destructures', () => {
+    const { code } = run(
+      ['theme'],
+      `
+        const seed = make();
+        const unused = 1;
+        export const theme = {};
+        namespace N { const { a } = seed; }
+      `
+    );
+
+    expect(code).toContain('const seed = make()');
+    expect(code).toContain('namespace N');
+    expect(code).not.toContain('const unused');
+  });
+});
