@@ -2,21 +2,33 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { createParallelTransforms } from '@wyw-in-js/transform';
+import * as actualTransform from '@wyw-in-js/transform';
+import type { HostFile, HostSessionInput } from '@wyw-in-js/transform';
 
 const transformMock = jest.fn();
 
+// The real exports, with a host session that runs no pipeline: each call
+// answers what `transformMock` returns for the file.
+const realTransform = { ...actualTransform };
+
 jest.mock('@wyw-in-js/transform', () => ({
   __esModule: true,
-  createParallelTransforms,
-  createFileReporter: () => ({
-    emitter: { single: jest.fn() },
-    onDone: jest.fn(),
+  ...realTransform,
+  createHostSession: (input: HostSessionInput<unknown>) => ({
+    close: async () => undefined,
+    invalidate: () => [],
+    transform: async (file: HostFile, context: unknown) => ({
+      changed: false,
+      code: file.code,
+      css: null,
+      dependencies: [],
+      map: null,
+      metadata: null,
+      unresolved: [],
+      warnings: [],
+      ...(await transformMock(file, context, input)),
+    }),
   }),
-  slugify: () => 'slug',
-  TransformCacheCollection: class TransformCacheCollection {},
-  transform: (...args: unknown[]) => transformMock(...args),
-  disposeEvalBroker: jest.fn(),
 }));
 
 const createBuilder = () => {
@@ -44,12 +56,7 @@ const getMainOnLoad = (handlers: Array<{ callback: any; options: any }>) => {
 describe('bun transformLibraries', () => {
   beforeEach(() => {
     transformMock.mockReset();
-    transformMock.mockResolvedValue({
-      code: 'export {}',
-      cssText: '',
-      cssSourceMapText: '',
-      sourceMap: null,
-    });
+    transformMock.mockResolvedValue({ changed: true, code: 'export {}' });
   });
 
   it('skips node_modules by default', async () => {
@@ -85,6 +92,6 @@ describe('bun transformLibraries', () => {
     const result = await onLoad({ path: file });
 
     expect(transformMock).toHaveBeenCalledTimes(1);
-    expect(result).not.toBeUndefined();
+    expect(result).toMatchObject({ contents: 'export {}' });
   });
 });

@@ -1,14 +1,18 @@
-const transformMock = jest.fn();
+import * as actualTransform from '@wyw-in-js/transform';
 
-jest.mock('@wyw-in-js/transform', () => ({
-  __esModule: true,
-  disposeEvalBroker: jest.fn(),
-  getFileIdx: () => 'file',
-  TransformCacheCollection: function TransformCacheCollection() {
-    return { get: () => undefined };
-  },
-  transform: (...args: unknown[]) => transformMock(...args),
-}));
+import {
+  createFakeHostSessions,
+  css,
+  mockTransformModule,
+} from './__utils__/host-session-mock';
+import type { FakeCall } from './__utils__/host-session-mock';
+
+const fake = createFakeHostSessions();
+const realTransform = { ...actualTransform };
+
+jest.mock('@wyw-in-js/transform', () =>
+  mockTransformModule(realTransform, fake)
+);
 
 // A query gives this file its own copy of the plugin, bound to the mocks above.
 // eslint-disable-next-line import/no-unresolved
@@ -21,34 +25,53 @@ const createContext = (resolved: Record<string, object | null> = {}) => ({
   warn: jest.fn(),
 });
 
+// Resolves the specifiers through the plugin, as the session resolves the
+// dependencies the pipeline left unresolved; a miss is dropped.
+const resolveThroughPlugin = async (
+  { context, file, input }: FakeCall,
+  specifiers: readonly string[]
+): Promise<string[]> => {
+  const resolved = await Promise.all(
+    specifiers.map((specifier) =>
+      input.bundler
+        .resolve(
+          { importer: file.filename, specifier, stack: [file.filename] },
+          context
+        )
+        .catch(() => null)
+    )
+  );
+
+  return resolved.filter((id): id is string => id !== null);
+};
+
 describe('@wyw-in-js/rollup addWatchFile', () => {
   beforeEach(() => {
-    transformMock.mockReset();
+    fake.reset();
   });
 
   it('registers resolved dependency files outside node_modules', async () => {
     const { default: wywInJS } = await loadWywInJS();
     const plugin = wywInJS({ serializeTransform: false });
-    transformMock.mockResolvedValue({
+    fake.answer = async (call) => ({
+      changed: true,
       code: 'export const a = "a";',
-      cssText: '.a{color:red}',
+      css: css('.a{color:red}'),
       dependencies: [
-        './theme',
-        'tokens',
-        './runtime',
-        './virtual',
-        './missing',
+        '/abs/src/theme.ts',
+        '/abs/node_modules/tokens/index.js',
+        ...(await resolveThroughPlugin(call, [
+          './runtime',
+          './virtual',
+          './missing',
+        ])),
+        '\0virtual-dependency',
         '/abs/src/palette.ts',
         '/abs/node_modules/lib/index.js',
       ],
-      dependencyResolutions: [
-        { source: './theme', resolved: '/abs/src/theme.ts?v=1' },
-        { source: 'tokens', resolved: '/abs/node_modules/tokens/index.js' },
-      ],
-      sourceMap: null,
     });
     const ctx = createContext({
-      './runtime': { id: '/abs/src/run#time.ts', external: false },
+      './runtime': { id: '/abs/src/run#time.ts?v=1', external: false },
       './virtual': { id: '\0virtual', external: false },
     });
 
@@ -64,12 +87,10 @@ describe('@wyw-in-js/rollup addWatchFile', () => {
   it('registers dependencies of a transform without CSS', async () => {
     const { default: wywInJS } = await loadWywInJS();
     const plugin = wywInJS({ serializeTransform: false });
-    transformMock.mockResolvedValue({
+    fake.answer = async () => ({
+      changed: true,
       code: 'export const a = "a";',
-      cssText: '',
-      dependencies: ['./theme'],
-      dependencyResolutions: [{ source: './theme', resolved: '/abs/theme.ts' }],
-      sourceMap: null,
+      dependencies: ['/abs/theme.ts'],
     });
     const ctx = createContext();
 
@@ -78,15 +99,26 @@ describe('@wyw-in-js/rollup addWatchFile', () => {
     expect(ctx.addWatchFile.mock.calls).toEqual([['/abs/theme.ts']]);
   });
 
+  it('registers dependencies of a file left to Rollup', async () => {
+    const { default: wywInJS } = await loadWywInJS();
+    const plugin = wywInJS({ serializeTransform: false });
+    fake.answer = async () => ({ dependencies: ['/abs/theme.ts'] });
+    const ctx = createContext();
+
+    await expect(
+      plugin.transform!.call(ctx as any, 'code', '/abs/entry.ts')
+    ).resolves.toBeUndefined();
+    expect(ctx.addWatchFile.mock.calls).toEqual([['/abs/theme.ts']]);
+  });
+
   it('works with a Rollup that has no addWatchFile', async () => {
     const { default: wywInJS } = await loadWywInJS();
     const plugin = wywInJS({ serializeTransform: false });
-    transformMock.mockResolvedValue({
+    fake.answer = async () => ({
+      changed: true,
       code: 'export const a = "a";',
-      cssText: '.a{color:red}',
-      dependencies: ['./theme'],
-      dependencyResolutions: [{ source: './theme', resolved: '/abs/theme.ts' }],
-      sourceMap: null,
+      css: css('.a{color:red}'),
+      dependencies: ['/abs/theme.ts'],
     });
     const { addWatchFile, ...ctx } = createContext();
 

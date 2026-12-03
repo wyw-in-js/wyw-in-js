@@ -1,8 +1,14 @@
 import * as actualShared from '@wyw-in-js/shared';
+import type { HostWarning } from '@wyw-in-js/transform';
 
-const transformMock = jest.fn();
-const cacheGetMock = jest.fn();
-const disposeEvalBrokerMock = jest.fn();
+import {
+  createFakeHostSessions,
+  css,
+  mockTransformModule,
+} from './__utils__/host-session-mock';
+import type { Answer, FakeCall } from './__utils__/host-session-mock';
+
+const fake = createFakeHostSessions();
 const slugifyMock = jest.fn();
 
 let activeTransforms = 0;
@@ -33,17 +39,13 @@ jest.mock('@wyw-in-js/shared', () => ({
   syncResolve: () => null,
 }));
 
-jest.mock('@wyw-in-js/transform', () => ({
-  __esModule: true,
-  getFileIdx: () => 'file',
-  TransformCacheCollection: function TransformCacheCollection() {
-    return {
-      get: (...args: unknown[]) => cacheGetMock(...args),
-    };
-  },
-  transform: (...args: unknown[]) => transformMock(...args),
-  disposeEvalBroker: (...args: unknown[]) => disposeEvalBrokerMock(...args),
-}));
+// Loaded after the mock of the shared package, as the plugin is.
+// eslint-disable-next-line @typescript-eslint/no-var-requires, global-require
+const realTransform = { ...require('@wyw-in-js/transform') };
+
+jest.mock('@wyw-in-js/transform', () =>
+  mockTransformModule(realTransform, fake)
+);
 
 const sleep = (ms: number) =>
   new Promise<void>((resolve) => {
@@ -59,28 +61,66 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+const styled = (code: string, cssText: string) => ({
+  changed: true,
+  code,
+  css: css(cssText),
+});
+
+const unstyled = (code: string) => ({ changed: true, code });
+
+// Resolves and loads a dependency through the plugin, as the engine does.
+const resolveDependency = (
+  { context, file, input }: FakeCall,
+  specifier: string
+) =>
+  input.bundler.resolve(
+    { importer: file.filename, specifier, stack: [] },
+    context
+  );
+
+const loadDependency = (
+  { context, file, input }: FakeCall,
+  id: string,
+  specifier: string
+) => input.bundler.load?.({ id, importer: file.filename, specifier }, context);
+
+const byCode =
+  (answers: Record<string, Answer>): Answer =>
+  (call) =>
+    answers[call.file.code](call);
+
+// Rollup's `this.load`: a module's code after the transforms of the graph.
+const loadFromRollup = () =>
+  jest.fn(async ({ id }: { id: string }) => ({
+    id,
+    code: `rollup code of ${id}`,
+  }));
+
+const pipelineWarning = (message: string): HostWarning => ({
+  filename: null,
+  message,
+  severity: 'warning',
+  source: 'pipeline',
+});
+
+const messagesOf = (warn: jest.Mock) => warn.mock.calls.map(([text]) => text);
+
 describe('@wyw-in-js/rollup serializeTransform', () => {
   beforeEach(() => {
-    transformMock.mockReset();
-    cacheGetMock.mockReset();
-    disposeEvalBrokerMock.mockReset();
+    fake.reset();
     slugifyMock.mockReset();
-    cacheGetMock.mockReturnValue(undefined);
     slugifyMock.mockReturnValue('slug');
     activeTransforms = 0;
     maxActiveTransforms = 0;
 
-    transformMock.mockImplementation(async () => {
+    fake.answer = async () => {
       activeTransforms += 1;
       maxActiveTransforms = Math.max(maxActiveTransforms, activeTransforms);
       await sleep(25);
       activeTransforms -= 1;
-      return {
-        code: 'export const x = 1;',
-        cssText: '.a{color:red}',
-        sourceMap: null,
-      };
-    });
+      return styled('export const x = 1;', '.a{color:red}');
+    };
   });
 
   const createContext = (
@@ -130,22 +170,15 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
     const { default: wywInJS } = await import('../index');
     const plugin = wywInJS({ serializeTransform: false });
 
-    let resolvedByAsyncResolver: unknown;
-    transformMock.mockImplementationOnce(
-      async (_services, _code, asyncResolve) => {
-        resolvedByAsyncResolver = await asyncResolve(
-          '@/components/Centered/Centered.ts',
-          '/abs/a.ts',
-          []
-        );
+    let resolvedByPlugin: unknown;
+    fake.answerOnce(async (call) => {
+      resolvedByPlugin = await resolveDependency(
+        call,
+        '@/components/Centered/Centered.ts'
+      );
 
-        return {
-          code: _code,
-          cssText: '',
-          sourceMap: null,
-        };
-      }
-    );
+      return unstyled(call.file.code);
+    });
 
     const resolveMock = jest.fn(function rollupResolve() {
       // Rollup's resolve() may rely on internal state stored on `this`.
@@ -165,30 +198,20 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
       '/abs/a.ts'
     );
 
-    expect(resolvedByAsyncResolver).toBe('/resolved.ts');
+    expect(resolvedByPlugin).toBe('/resolved.ts');
   });
 
   it('loads resolved dependency code through Rollup for transform dependencies', async () => {
     const { default: wywInJS } = await import('../index');
     const plugin = wywInJS({ serializeTransform: false });
 
-    let loadedByService: unknown;
-    transformMock.mockImplementationOnce(
-      async (services, _code, asyncResolve) => {
-        const resolved = await asyncResolve('./dep', '/abs/entry.ts', []);
-        loadedByService = await services.loadDependencyCode?.(
-          resolved,
-          '/abs/entry.ts',
-          './dep'
-        );
+    let loadedByPlugin: unknown;
+    fake.answerOnce(async (call) => {
+      const resolved = await resolveDependency(call, './dep');
+      loadedByPlugin = await loadDependency(call, resolved!, './dep');
 
-        return {
-          code: _code,
-          cssText: '',
-          sourceMap: null,
-        };
-      }
-    );
+      return unstyled(call.file.code);
+    });
 
     const loadMock = jest.fn(async ({ id }: { id: string }) => ({
       id,
@@ -209,79 +232,97 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
     );
 
     expect(loadMock).toHaveBeenCalledWith({ id: '/abs/dep.ts' });
-    expect(loadedByService).toBe('export const color = "red";');
+    expect(loadedByPlugin).toBe('export const color = "red";');
   });
 
-  it('does not reuse Rollup-loaded dependency code after WyW cached the dependency transform', async () => {
-    const { default: wywInJS } = await import('../index');
-    const plugin = wywInJS({ serializeTransform: false });
-
-    cacheGetMock.mockReturnValueOnce({
-      initialCode: 'export const color = "red";',
-    });
-
-    let loadedByService: unknown = 'not-called';
-    transformMock.mockImplementationOnce(
-      async (services, _code, asyncResolve) => {
-        const resolved = await asyncResolve('./dep', '/abs/entry.ts', []);
-        loadedByService = await services.loadDependencyCode?.(
-          resolved,
-          '/abs/entry.ts',
-          './dep'
-        );
-
-        return {
-          code: _code,
-          cssText: '',
-          sourceMap: null,
-        };
-      }
-    );
-
-    const loadMock = jest.fn(async ({ id }: { id: string }) => ({
-      id,
-      code: 'export const color = "blue";',
-    }));
-
-    await plugin.transform!.call(
-      {
+  describe('a dependency the session changed', () => {
+    // Rollup runs the plugin's transform on the first load of a module and
+    // keeps the result for the graph: later loads get the same code.
+    const createLoadingContext = (plugin: any) => {
+      const ctx: any = {
+        meta: { rollupVersion: '4.0.0' },
         resolve: jest.fn(async () => ({
-          id: '/abs/dep.ts',
+          id: '/abs/dep.ts?v=1',
           external: false,
         })),
-        load: loadMock,
         warn: jest.fn(),
-      } as any,
-      'console.log("test")',
-      '/abs/entry.ts'
-    );
+      };
+      const loaded = new Map<string, Promise<unknown>>();
+      ctx.load = jest.fn(({ id }: { id: string }) => {
+        if (!loaded.has(id)) {
+          loaded.set(
+            id,
+            plugin.transform
+              .call(ctx, 'dependency', id)
+              .then((result: { code: string } | undefined) => ({
+                id,
+                code: result?.code ?? 'dependency',
+              }))
+          );
+        }
 
-    expect(loadMock).toHaveBeenCalledWith({ id: '/abs/dep.ts' });
-    expect(cacheGetMock).toHaveBeenCalledWith('entrypoints', '/abs/dep.ts');
-    expect(loadedByService).toBeUndefined();
+        return loaded.get(id);
+      });
+
+      return ctx;
+    };
+
+    const loadsOfEntry: unknown[] = [];
+    const answers = byCode({
+      async dependency() {
+        return unstyled('export const color = "transformed";');
+      },
+      async entry(call) {
+        const resolved = await resolveDependency(call, './dep');
+        loadsOfEntry.push(await loadDependency(call, resolved!, './dep'));
+        return unstyled('export {};');
+      },
+    });
+
+    beforeEach(() => {
+      loadsOfEntry.length = 0;
+      fake.answer = answers;
+    });
+
+    it('is not handed back to the session as the source of the module', async () => {
+      const { default: wywInJS } = await import('../index');
+      const plugin = wywInJS({ serializeTransform: false });
+      const ctx = createLoadingContext(plugin);
+
+      await plugin.transform!.call(ctx, 'entry', '/abs/entry.ts');
+
+      expect(ctx.load).toHaveBeenCalledWith({ id: '/abs/dep.ts' });
+      expect(loadsOfEntry).toEqual([undefined]);
+    });
+
+    it('is handed to the next session of the graph as Rollup gives it', async () => {
+      const { default: wywInJS } = await import('../index');
+      const plugin = wywInJS({ serializeTransform: false });
+      const ctx = createLoadingContext(plugin);
+
+      await plugin.buildStart!.call(ctx);
+      await plugin.transform!.call(ctx, 'entry', '/abs/entry.ts');
+      await plugin.buildEnd!.call(ctx);
+      await plugin.transform!.call(ctx, 'entry', '/abs/entry.ts');
+
+      expect(loadsOfEntry).toEqual([
+        undefined,
+        'export const color = "transformed";',
+      ]);
+    });
   });
 
   it('returns undefined when Rollup load does not provide dependency code', async () => {
     const { default: wywInJS } = await import('../index');
     const plugin = wywInJS({ serializeTransform: false });
 
-    let loadedByService: unknown = 'not-called';
-    transformMock.mockImplementationOnce(
-      async (services, _code, asyncResolve) => {
-        const resolved = await asyncResolve('./dep', '/abs/entry.ts', []);
-        loadedByService = await services.loadDependencyCode?.(
-          resolved,
-          '/abs/entry.ts',
-          './dep'
-        );
+    let loadedByPlugin: unknown = 'not-called';
+    fake.answerOnce(async (call) => {
+      const resolved = await resolveDependency(call, './dep');
+      loadedByPlugin = await loadDependency(call, resolved!, './dep');
 
-        return {
-          code: _code,
-          cssText: '',
-          sourceMap: null,
-        };
-      }
-    );
+      return unstyled(call.file.code);
+    });
 
     const loadMock = jest.fn(async ({ id }: { id: string }) => ({ id }));
 
@@ -299,31 +340,30 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
     );
 
     expect(loadMock).toHaveBeenCalledWith({ id: '/abs/dep.ts' });
-    expect(loadedByService).toBeUndefined();
+    expect(loadedByPlugin).toBeUndefined();
   });
 
   it('omits dependency loading when the Rollup context has no load API', async () => {
     const { default: wywInJS } = await import('../index');
     const plugin = wywInJS({ serializeTransform: false });
-    let receivedServices: any;
-
-    transformMock.mockImplementationOnce(async (services, code) => {
-      receivedServices = services;
-      return { code, cssText: '', sourceMap: null };
+    let loadedByPlugin: unknown = 'not-called';
+    fake.answerOnce(async (call) => {
+      loadedByPlugin = await loadDependency(call, '/abs/dep.ts', './dep');
+      return unstyled(call.file.code);
     });
 
-    await plugin.transform!.call(
-      {
-        meta: { rollupVersion: '1.32.1' },
-        resolve: jest.fn(async () => null),
-        warn: jest.fn(),
-      } as any,
-      'console.log("test")',
-      '/abs/entry.ts'
-    );
-
-    expect(receivedServices.loadDependencyCode).toBeUndefined();
-    expect(receivedServices.loadDependencyCodeKey).toBeUndefined();
+    await expect(
+      plugin.transform!.call(
+        {
+          meta: { rollupVersion: '1.32.1' },
+          resolve: jest.fn(async () => null),
+          warn: jest.fn(),
+        } as any,
+        'console.log("test")',
+        '/abs/entry.ts'
+      )
+    ).resolves.toEqual({ code: 'console.log("test")', map: null });
+    expect(loadedByPlugin).toBeUndefined();
   });
 
   it('bypasses serialization for Rollup dependency loads triggered by the parent transform', async () => {
@@ -346,44 +386,27 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
       };
     });
 
-    transformMock.mockImplementationOnce(
-      async (services, _code, asyncResolve) => {
-        calls.push('entry:start');
-        const resolved = await asyncResolve('./dep', '/abs/entry.ts', []);
-        await services.loadDependencyCode?.(resolved, '/abs/entry.ts', './dep');
-        calls.push('entry:end');
+    let loadedByEntry: unknown = 'not-called';
+    fake.answerOnce(async (call) => {
+      calls.push('entry:start');
+      const resolved = await resolveDependency(call, './dep');
+      loadedByEntry = await loadDependency(call, resolved!, './dep');
+      calls.push('entry:end');
 
-        return {
-          code: _code,
-          cssText: '',
-          sourceMap: null,
-        };
-      }
-    );
-    transformMock.mockImplementationOnce(async (_services, _code) => {
+      return unstyled(call.file.code);
+    });
+    fake.answerOnce(async ({ file }) => {
       calls.push('dependency');
 
-      return {
-        code: _code,
-        cssText: '',
-        sourceMap: null,
-      };
+      return unstyled(file.code);
     });
 
     await plugin.transform!.call(ctx, 'console.log("test")', '/abs/entry.ts');
 
     expect(calls).toEqual(['entry:start', 'dependency', 'entry:end']);
-    const [entryServices, dependencyServices] = transformMock.mock.calls.map(
-      ([services]) => services
-    );
-    expect(entryServices.asyncResolveKey).toMatch(/^rollup:\d+:resolver$/);
-    expect(dependencyServices.asyncResolveKey).toBe(
-      entryServices.asyncResolveKey
-    );
-    expect(entryServices.loadDependencyCodeKey).toMatch(/^rollup:\d+:loader$/);
-    expect(dependencyServices.loadDependencyCodeKey).toBe(
-      entryServices.loadDependencyCodeKey
-    );
+    // The dependency was changed in the graph of its parent: the code Rollup
+    // gives for it is not handed back as its source.
+    expect(loadedByEntry).toBeUndefined();
   });
 
   it('promotes a prequeued dependency without releasing unrelated transforms', async () => {
@@ -403,16 +426,13 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
       return { id, code: 'export const color = "red";' };
     });
 
-    transformMock.mockImplementation(async (services, code) => {
+    fake.answer = async (call) => {
+      const { code } = call.file;
       if (code === 'entry') {
         calls.push('entry:start');
         entryStarted.resolve();
         await startDependencyLoad.promise;
-        await services.loadDependencyCode?.(
-          '/abs/dep.ts',
-          '/abs/entry.ts',
-          './dep'
-        );
+        await loadDependency(call, '/abs/dep.ts', './dep');
         calls.push('entry:loaded');
         entryLoaded.resolve();
         await finishEntry.promise;
@@ -424,8 +444,8 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
         calls.push('unrelated');
       }
 
-      return { code, cssText: '', sourceMap: null };
-    });
+      return unstyled(code);
+    };
 
     const entryTransform = plugin.transform!.call(
       ctx,
@@ -468,42 +488,61 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
     ]);
   });
 
-  it('keeps one semantic service scope within a Rollup graph', async () => {
+  it('keeps one session within a Rollup graph', async () => {
     const { default: wywInJS } = await import('../index');
     const plugin = wywInJS({ serializeTransform: false });
     const graphContext = createContext();
-    // Rollup shallow-copies its base PluginContext for every transform hook.
-    const firstTransformContext = { ...graphContext };
-    const secondTransformContext = { ...graphContext };
+    graphContext.load = loadFromRollup();
+    // Rollup shallow-copies its base PluginContext for every transform hook,
+    // and the copy warns about the module of its hook.
+    const firstTransformContext = { ...graphContext, warn: jest.fn() };
+    const secondTransformContext = { ...graphContext, warn: jest.fn() };
+    let loadedByEntry: unknown = 'not-called';
+    fake.answer = byCode({
+      async dependency({ context, input }) {
+        input.onWarning?.(pipelineWarning('a line of the dependency'), context);
+        return unstyled('export const color = "transformed";');
+      },
+      async entry(call) {
+        loadedByEntry = await loadDependency(call, '/abs/dep.ts', './dep');
+        call.input.onWarning?.(
+          pipelineWarning('a line of the entry'),
+          call.context
+        );
+        return unstyled('export {};');
+      },
+    });
 
     await plugin.buildStart!.call(graphContext);
     await plugin.transform!.call(
       firstTransformContext,
-      'export {}',
-      '/abs/a.ts'
+      'dependency',
+      '/abs/dep.ts'
     );
     await plugin.transform!.call(
       secondTransformContext,
-      'export {}',
-      '/abs/b.ts'
+      'entry',
+      '/abs/entry.ts'
     );
 
-    const [firstServices, secondServices] = transformMock.mock.calls.map(
-      ([services]) => services
-    );
-    expect(firstServices.asyncResolveKey).toBe(secondServices.asyncResolveKey);
-    expect(firstServices.loadDependencyCodeKey).toBe(
-      secondServices.loadDependencyCodeKey
-    );
-    expect(firstServices.cache).toBe(secondServices.cache);
+    // The session of the graph changed the dependency in the first hook, so
+    // the second does not take the code Rollup gives for it as its source.
+    expect(loadedByEntry).toBeUndefined();
+    expect(messagesOf(firstTransformContext.warn)).toEqual([
+      'a line of the dependency',
+    ]);
+    expect(messagesOf(secondTransformContext.warn)).toEqual([
+      'a line of the entry',
+    ]);
   });
 
-  it('isolates caches, service identities, and queues between Rollup graphs', async () => {
+  it('isolates sessions and queues between Rollup graphs', async () => {
     const { default: wywInJS } = await import('../index');
     const plugin = wywInJS();
     const sharedMeta = { rollupVersion: '4.0.0' };
     const firstContext = createContext(new Map(), sharedMeta);
     const secondContext = createContext(new Map(), sharedMeta);
+    secondContext.load = loadFromRollup();
 
     await Promise.all([
       plugin.buildStart!.call(firstContext),
@@ -514,40 +553,46 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
       plugin.transform!.call(secondContext, 'export {}', '/abs/b.ts'),
     ]);
 
-    const [firstServices, secondServices] = transformMock.mock.calls.map(
-      ([services]) => services
-    );
     expect(maxActiveTransforms).toBe(2);
-    expect(firstServices.cache).not.toBe(secondServices.cache);
-    expect(firstServices.asyncResolveKey).not.toBe(
-      secondServices.asyncResolveKey
-    );
-    expect(firstServices.loadDependencyCodeKey).not.toBe(
-      secondServices.loadDependencyCodeKey
-    );
+
+    // The second graph changed only b.ts: the code Rollup gives for a.ts is
+    // still its source there.
+    const loadsOfEntry: unknown[] = [];
+    fake.answerOnce(async (call) => {
+      loadsOfEntry.push(await loadDependency(call, '/abs/a.ts', './a'));
+      loadsOfEntry.push(await loadDependency(call, '/abs/b.ts', './b'));
+      return unstyled(call.file.code);
+    });
+    await plugin.transform!.call(secondContext, 'entry', '/abs/entry.ts');
+
+    expect(loadsOfEntry).toEqual(['rollup code of /abs/a.ts', undefined]);
   });
 
   it('retires graph state at closeBundle before the context is reused', async () => {
     const { default: wywInJS } = await import('../index');
     const plugin = wywInJS({ serializeTransform: false });
     const ctx = createContext();
+    ctx.load = loadFromRollup();
 
     await plugin.buildStart!.call(ctx);
     await plugin.transform!.call(ctx, 'export {}', '/abs/a.ts');
-    const firstServices = transformMock.mock.calls[0][0];
-
     await plugin.closeBundle!.call(ctx);
-    await plugin.transform!.call(ctx, 'export {}', '/abs/b.ts');
-    const secondServices = transformMock.mock.calls[1][0];
 
-    expect(disposeEvalBrokerMock).toHaveBeenCalledWith(firstServices.cache);
-    expect(secondServices.cache).not.toBe(firstServices.cache);
-    expect(secondServices.asyncResolveKey).not.toBe(
-      firstServices.asyncResolveKey
-    );
-    expect(secondServices.loadDependencyCodeKey).not.toBe(
-      firstServices.loadDependencyCodeKey
-    );
+    let loadedAfterClose: unknown = 'not-called';
+    fake.answerOnce(async (call) => {
+      loadedAfterClose = await loadDependency(call, '/abs/a.ts', './a');
+      return styled('export const b = 1;', '.b{color:blue}');
+    });
+
+    // A closed session rejects every call: the transform after the close runs
+    // on a new one, which did not change a.ts.
+    await expect(
+      plugin.transform!.call(ctx, 'export {}', '/abs/b.ts')
+    ).resolves.toEqual({
+      code: 'export const b = 1;\nimport "/abs/b_slug.css";\n',
+      map: null,
+    });
+    expect(loadedAfterClose).toBe('rollup code of /abs/a.ts');
   });
 
   it.each([
@@ -703,11 +748,9 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
     await plugin.buildEnd!.call(ctx);
     expect(plugin.load!.call(ctx, '/abs/a_slug.css')).toBe('.a{color:red}');
 
-    transformMock.mockResolvedValueOnce({
-      code: 'export const x = 2;',
-      cssText: '.a{color:blue}',
-      sourceMap: null,
-    });
+    fake.answerOnce(async () =>
+      styled('export const x = 2;', '.a{color:blue}')
+    );
     await plugin.buildStart!.call(ctx);
     await plugin.transform!.call(ctx, 'export const x = 2;', '/abs/a.ts');
     expect(plugin.load!.call(ctx, '/abs/a_slug.css')).toBe('.a{color:blue}');
@@ -764,17 +807,10 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
     });
     const ctx = createContext();
 
-    transformMock
-      .mockResolvedValueOnce({
-        code: 'export const x = 1;',
-        cssText: '.a{color:red}',
-        sourceMap: null,
-      })
-      .mockResolvedValueOnce({
-        code: 'export const x = 1;',
-        cssText: '.a{color:blue}',
-        sourceMap: null,
-      });
+    fake.answerOnce(async () => styled('export const x = 1;', '.a{color:red}'));
+    fake.answerOnce(async () =>
+      styled('export const x = 1;', '.a{color:blue}')
+    );
 
     const first = await plugin.transform!.call(ctx, 'export {}', '/abs/a.ts');
     const second = await plugin.transform!.call(ctx, 'export {}', '/abs/a.ts');
@@ -798,10 +834,7 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
       const plugin = wywInJS();
       const ctx = createContext();
 
-      transformMock.mockResolvedValueOnce({
-        code: 'export const x = 1;',
-        sourceMap: null,
-      });
+      fake.answerOnce(async () => ({ changed: false }));
 
       const result = await plugin.transform!.call(
         ctx,
@@ -818,11 +851,11 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
       const plugin = wywInJS();
       const ctx = createContext();
 
-      transformMock.mockResolvedValueOnce({
+      fake.answerOnce(async () => ({
+        changed: true,
         code: 'const className = "c1";',
-        cssText: '',
-        sourceMap,
-      });
+        map: sourceMap,
+      }));
 
       const result = await plugin.transform!.call(
         ctx,
@@ -843,11 +876,12 @@ describe('@wyw-in-js/rollup serializeTransform', () => {
       const plugin = wywInJS();
       const ctx = createContext();
 
-      transformMock.mockResolvedValueOnce({
+      fake.answerOnce(async () => ({
+        changed: true,
         code: 'export const className = "c1";',
-        cssText: '.c1{color:red}',
-        sourceMap,
-      });
+        css: css('.c1{color:red}'),
+        map: sourceMap,
+      }));
 
       const result = await plugin.transform!.call(
         ctx,

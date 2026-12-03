@@ -17,29 +17,27 @@ import {
   syncResolve,
 } from '@wyw-in-js/shared';
 import type {
+  HostLoadRequest,
+  HostOutput,
+  HostResolveRequest,
+  HostSession,
+  HostWarning,
   PluginOptions,
   Preprocessor,
-  Result,
-  WYWTransformDiagnostic,
 } from '@wyw-in-js/transform';
-import {
-  disposeEvalBroker,
-  getFileIdx,
-  transform,
-  TransformCacheCollection,
-} from '@wyw-in-js/transform';
+import { createHostSession, getFileIdx } from '@wyw-in-js/transform';
 
-// The text of a processor diagnostic, as the CLI prints it.
-const formatTransformDiagnostic = (diagnostic: WYWTransformDiagnostic) => {
-  const location = diagnostic.start
-    ? `${diagnostic.filename}:${diagnostic.start.line}:${
-        diagnostic.start.column + 1
-      }`
-    : diagnostic.filename;
+// The text of a warning: a processor diagnostic as the CLI prints it.
+const formatWarning = (warning: HostWarning): string => {
+  if (warning.source === 'pipeline') return warning.message;
+
+  const location = warning.start
+    ? `${warning.filename}:${warning.start.line}:${warning.start.column + 1}`
+    : warning.filename;
 
   return [
-    `[wyw-in-js] ${diagnostic.severity} [${diagnostic.category}] ${diagnostic.message}`,
-    `  at ${location} (${diagnostic.displayName})`,
+    `[wyw-in-js] ${warning.severity} [${warning.category}] ${warning.message}`,
+    `  at ${location} (${warning.displayName})`,
   ].join('\n');
 };
 
@@ -61,15 +59,25 @@ type RollupPluginOptions = {
   sourceMap?: boolean;
 } & Partial<PluginOptions>;
 
+type GraphSession = {
+  /**
+   * The ids, without `?query`, that this session transformed into changed
+   * code. Rollup gives that code to `this.load`, and the session must not
+   * take it for the source of the module. It goes with the session: a new
+   * session of the graph knows none of these modules.
+   */
+  changedIds: Set<string>;
+  session: HostSession<PluginContext>;
+};
+
 type RollupGraphState = {
-  cache: TransformCacheCollection;
   cssLookup: Record<string, string>;
   dependencyLoadDepth: Map<string, number>;
   load: PluginContext['load'];
-  loaderKey: string;
   queuedTransforms: Map<string, Set<QueuedTransform>>;
   resolve: PluginContext['resolve'];
-  resolverKey: string;
+  /** Opened by the first transform of the graph, closed with the graph. */
+  session: GraphSession | null;
   transformQueue: Promise<void>;
 };
 
@@ -77,60 +85,17 @@ type QueuedTransform = {
   promote: () => void;
 };
 
-type AsyncResolve = (
-  what: string,
-  importer: string,
-  stack: string[]
-) => Promise<string | null>;
-
-let rollupGraphScopeId = 0;
 const cssCachePrefix = 'wyw-in-js:css:';
 const nodeModulesPattern = /[\\/]node_modules[\\/]/;
 
 // Rollup ids may carry a `?query`. A `#` stays: it can be part of a real path.
-const toWatchFile = (id: string | null | undefined): string | null => {
-  if (!id || id.startsWith('\0')) return null;
+const toRollupId = (id: string): string => id.split('?', 1)[0];
 
-  const [file] = id.split('?', 1);
-  return path.isAbsolute(file) && !nodeModulesPattern.test(file) ? file : null;
-};
-
-/**
- * Files outside `node_modules` whose edits must re-transform `importer`.
- * `Result.dependencies` lists the root's own imports by specifier, with the
- * resolution the transform used in `dependencyResolutions`, and the modules
- * behind them by absolute path. Specifiers without a recorded resolution go
- * through the Rollup resolver.
- */
-const getWatchFiles = async (
-  result: Result,
-  importer: string,
-  resolve: AsyncResolve
-): Promise<string[]> => {
-  const resolutions = new Map(
-    (result.dependencyResolutions ?? []).map(({ resolved, source }) => [
-      source,
-      resolved,
-    ])
-  );
-
-  const files = await Promise.all(
-    (result.dependencies ?? []).map(async (dependency) => {
-      if (path.isAbsolute(dependency)) return toWatchFile(dependency);
-
-      const resolved = resolutions.get(dependency);
-      if (resolved !== undefined) return toWatchFile(resolved);
-
-      try {
-        return toWatchFile(await resolve(dependency, importer, [importer]));
-      } catch {
-        return null;
-      }
-    })
-  );
-
-  return [...new Set(files.filter((file): file is string => file !== null))];
-};
+// Dependencies come resolved and without `?query`.
+const isWatchFile = (file: string): boolean =>
+  !file.startsWith('\0') &&
+  path.isAbsolute(file) &&
+  !nodeModulesPattern.test(file);
 
 export default function wywInJS({
   cssFilename,
@@ -148,7 +113,6 @@ export default function wywInJS({
   const filter = createFilter(include, exclude);
   const graphStates = new WeakMap<object, RollupGraphState>();
   const fallbackCssByGraph = new WeakMap<object, Record<string, string>>();
-  let publicPlugin: Plugin;
 
   // Rollup shallow-copies PluginContext for hooks, but preserves its resolve
   // function within one graph/watch lifecycle. The cache facade is not a safe
@@ -200,45 +164,57 @@ export default function wywInJS({
     }
   };
 
-  const createGraphState = (ctx: PluginContext): RollupGraphState => {
-    rollupGraphScopeId += 1;
+  const createGraphState = (ctx: PluginContext): RollupGraphState => ({
+    cssLookup: Object.create(null) as Record<string, string>,
+    dependencyLoadDepth: new Map(),
+    load: ctx.load,
+    queuedTransforms: new Map(),
+    resolve: ctx.resolve,
+    session: null,
+    transformQueue: Promise.resolve(),
+  });
 
-    return {
-      cache: new TransformCacheCollection(),
-      cssLookup: Object.create(null) as Record<string, string>,
-      dependencyLoadDepth: new Map(),
-      load: ctx.load,
-      loaderKey: `rollup:${rollupGraphScopeId}:loader`,
-      queuedTransforms: new Map(),
-      resolve: ctx.resolve,
-      resolverKey: `rollup:${rollupGraphScopeId}:resolver`,
-      transformQueue: Promise.resolve(),
-    };
+  // A transform that comes after the close opens a new session.
+  const closeSession = (state: RollupGraphState): Promise<void> => {
+    const graphSession = state.session;
+    // eslint-disable-next-line no-param-reassign
+    state.session = null;
+    return graphSession ? graphSession.session.close() : Promise.resolve();
   };
 
-  const disposeGraphState = (ctx: PluginContext): void => {
+  const disposeGraphState = (ctx: PluginContext): Promise<void> => {
     const graphIdentity = getGraphIdentity(ctx);
     const state = graphStates.get(graphIdentity);
-    if (!state) return;
+    if (!state) return Promise.resolve();
 
-    disposeEvalBroker(state.cache);
     graphStates.delete(graphIdentity);
+    return closeSession(state);
   };
 
-  const startGraph = (ctx: PluginContext): RollupGraphState => {
-    disposeGraphState(ctx);
+  const startGraph = (
+    ctx: PluginContext
+  ): { closing: Promise<void>; state: RollupGraphState } => {
+    const closing = disposeGraphState(ctx);
     const state = createGraphState(ctx);
     graphStates.set(getGraphIdentity(ctx), state);
-    return state;
+    return { closing, state };
   };
 
   const getGraphState = (ctx: PluginContext): RollupGraphState => {
-    const state = graphStates.get(getGraphIdentity(ctx));
-    if (state && state.resolve === ctx.resolve && state.load === ctx.load) {
-      return state;
+    const current = graphStates.get(getGraphIdentity(ctx));
+    if (
+      current &&
+      current.resolve === ctx.resolve &&
+      current.load === ctx.load
+    ) {
+      return current;
     }
 
-    return startGraph(ctx);
+    const { closing, state } = startGraph(ctx);
+    closing.catch((error: unknown) => {
+      ctx.warn(`[wyw-in-js] Failed to close the previous session: ${error}`);
+    });
+    return state;
   };
 
   const getCss = (ctx: PluginContext, id: string): string | undefined => {
@@ -374,8 +350,78 @@ export default function wywInJS({
     (what, importer) => [what, importer]
   );
 
-  const setCacheKeyFromPlugins = (configuredPlugins: readonly unknown[]) => {
-    const pluginIndex = configuredPlugins.indexOf(publicPlugin);
+  const resolveDependency = (
+    { importer, specifier, stack }: HostResolveRequest,
+    ctx: PluginContext
+  ): Promise<string | null> =>
+    createAsyncResolver(getBoundResolve(ctx))(specifier, importer, [...stack]);
+
+  const loadDependency = async (
+    state: RollupGraphState,
+    changedIds: ReadonlySet<string>,
+    { id }: HostLoadRequest,
+    ctx: PluginContext
+  ): Promise<string | undefined> => {
+    beginDependencyLoad(state, id);
+    try {
+      const loaded = await ctx.load({ id });
+      // Rollup ran the transform of this plugin on the module: its code is
+      // the output of the session, not the source of the module.
+      if (changedIds.has(toRollupId(id))) return undefined;
+
+      return typeof loaded?.code === 'string' ? loaded.code : undefined;
+    } finally {
+      endDependencyLoad(state, id);
+    }
+  };
+
+  const printWarning = (
+    warning: HostWarning,
+    ctx: PluginContext | undefined
+  ): void => {
+    const message = formatWarning(warning);
+    if (ctx) {
+      ctx.warn(message);
+    } else {
+      // eslint-disable-next-line no-console
+      console.warn(message);
+    }
+  };
+
+  const getSession = (
+    state: RollupGraphState,
+    ctx: PluginContext
+  ): GraphSession => {
+    if (state.session) return state.session;
+
+    const changedIds = new Set<string>();
+    const session: HostSession<PluginContext> = createHostSession({
+      bundler: {
+        // `this.load` was added after the oldest Rollup version supported by
+        // this package. Without it, the session reads dependencies from disk.
+        ...(typeof ctx.load === 'function'
+          ? {
+              load: (request: HostLoadRequest, context: PluginContext) =>
+                loadDependency(state, changedIds, request, context),
+            }
+          : {}),
+        resolve: resolveDependency,
+        root: process.cwd(),
+      },
+      onWarning: printWarning,
+      options: { ...rest, keepComments, prefixer, preprocessor },
+    });
+
+    // eslint-disable-next-line no-param-reassign
+    state.session = { changedIds, session };
+    return state.session;
+  };
+
+  const setCacheKeyFromPlugins = (
+    configuredPlugins: readonly unknown[],
+    self: Plugin
+  ) => {
+    const pluginIndex = configuredPlugins.indexOf(self);
     let occurrence = 0;
     for (let index = 0; index < pluginIndex; index += 1) {
       const configuredPlugin = configuredPlugins[index];
@@ -444,16 +490,19 @@ export default function wywInJS({
       if (containsPromisedPlugin(inputOptions.plugins)) {
         return flattenPromisedPlugins(inputOptions.plugins).then(
           (configuredPlugins) => {
-            setCacheKeyFromPlugins(configuredPlugins);
+            setCacheKeyFromPlugins(configuredPlugins, plugin);
             return inputOptions;
           }
         );
       }
 
-      setCacheKeyFromPlugins(flattenConfiguredPlugins(inputOptions.plugins));
+      setCacheKeyFromPlugins(
+        flattenConfiguredPlugins(inputOptions.plugins),
+        plugin
+      );
       return undefined;
     },
-    buildStart() {
+    async buildStart() {
       // Rollup 1.x interprets the mere presence of cacheKey during transform
       // as opting out of its automatic transform cache. The plugin context has
       // already captured the custom cache under this key by buildStart.
@@ -461,9 +510,9 @@ export default function wywInJS({
         isCacheKeyVisible = false;
       }
 
-      startGraph(this);
+      await startGraph(this).closing;
     },
-    buildEnd(error) {
+    async buildEnd(error) {
       const state = graphStates.get(getGraphIdentity(this));
       if (!state) return;
 
@@ -477,15 +526,16 @@ export default function wywInJS({
         });
       }
 
-      disposeEvalBroker(state.cache);
+      // The graph state stays for the CSS modules of the output.
       if (error) graphStates.delete(getGraphIdentity(this));
+      await closeSession(state);
     },
-    closeBundle() {
-      disposeGraphState(this);
+    async closeBundle() {
+      await disposeGraphState(this);
     },
-    closeWatcher() {
+    async closeWatcher() {
       fallbackCssByGraph.delete(getGraphIdentity(this));
-      disposeGraphState(this);
+      await disposeGraphState(this);
     },
     load(id: string) {
       return getCss(this, id);
@@ -497,7 +547,7 @@ export default function wywInJS({
     async transform(
       code: string,
       id: string
-    ): Promise<{ code: string; map: Result['sourceMap'] } | undefined> {
+    ): Promise<{ code: string; map: HostOutput['map'] } | undefined> {
       const state = getGraphState(this);
       const run = async () => {
         // Do not transform ignored and generated files
@@ -507,81 +557,35 @@ export default function wywInJS({
 
         log('init %s', id);
 
-        // `this.load` was added after the oldest Rollup version supported by
-        // this package. Without it, leave dependency loading to the transform
-        // defaults instead of installing a callback that fails when invoked.
-        const loadDependencyCode =
-          typeof this.load === 'function'
-            ? async (resolved: string) => {
-                beginDependencyLoad(state, resolved);
-                try {
-                  const loaded = await this.load({ id: resolved });
-                  const cached = state.cache.get('entrypoints', resolved);
-                  if (
-                    cached &&
-                    'initialCode' in cached &&
-                    typeof cached.initialCode === 'string'
-                  ) {
-                    return undefined;
-                  }
-
-                  return typeof loaded?.code === 'string'
-                    ? loaded.code
-                    : undefined;
-                } finally {
-                  endDependencyLoad(state, resolved);
-                }
-              }
-            : undefined;
-
-        const transformServices = {
-          asyncResolveKey: state.resolverKey,
-          options: {
-            filename: id,
-            pluginOptions: rest,
-            prefixer,
-            keepComments,
-            preprocessor,
-            root: process.cwd(),
-          },
-          cache: state.cache,
-          emitWarning: (message: string) => this.warn(message),
-          ...(loadDependencyCode
-            ? { loadDependencyCode, loadDependencyCodeKey: state.loaderKey }
-            : {}),
-        };
-
-        const asyncResolve = createAsyncResolver(getBoundResolve(this));
-        const result = await transform(transformServices, code, asyncResolve);
+        const { changedIds, session } = getSession(state, this);
+        const output = await session.transform({ code, filename: id }, this);
 
         // Every processor diagnostic is a warning, whatever its severity,
         // as in the other integrations: a diagnostic must not fail a build
         // that passed before.
-        for (const diagnostic of result.diagnostics ?? []) {
-          this.warn(formatTransformDiagnostic(diagnostic));
-        }
+        output.warnings.forEach((warning) => this.warn(formatWarning(warning)));
 
         // Evaluated imports are gone from the transformed code, so Rollup
         // does not know about them. Without a watch file an edit of such a
         // dependency would keep the cached transform and its stale CSS.
-        // Guarded like `this.load`: not every supported host provides it.
+        // Guarded: not every supported host provides `this.addWatchFile`.
         if (typeof this.addWatchFile === 'function') {
-          const watchFiles = await getWatchFiles(result, id, asyncResolve);
-          watchFiles.forEach((file) => this.addWatchFile(file));
+          output.dependencies
+            .filter(isWatchFile)
+            .forEach((file) => this.addWatchFile(file));
         }
 
-        // `cssText` distinguishes three outcomes:
-        // - undefined: the file was not transformed, Rollup keeps its code;
-        // - empty: the code was transformed but produced no styles;
-        // - non-empty: the transformed code also needs its CSS module.
-        if (result.cssText === undefined) return;
+        // Without CSS metadata Rollup keeps its code.
+        if (!output.changed) return;
 
-        if (result.cssText === '') {
+        changedIds.add(toRollupId(id));
+
+        if (output.css === null) {
           /* eslint-disable-next-line consistent-return */
-          return { code: result.code, map: result.sourceMap };
+          return { code: output.code, map: output.map };
         }
 
-        let { cssText } = result;
+        let cssText = output.css.text;
 
         const slug = slugify(cssText);
         const defaultFilename = `${id.replace(/\.[jt]sx?$/, '')}_${slug}.css`;
@@ -589,17 +593,18 @@ export default function wywInJS({
           cssFilename?.({ cssText, defaultFilename, id, slug }) ??
           defaultFilename;
 
-        if (sourceMap && result.cssSourceMapText) {
-          const map = Buffer.from(result.cssSourceMapText).toString('base64');
+        if (sourceMap && output.css.map) {
+          const map = Buffer.from(output.css.map).toString('base64');
           cssText += `/*# sourceMappingURL=data:application/json;base64,${map}*/`;
         }
 
         state.cssLookup[filename] = cssText;
 
-        result.code += `\nimport ${JSON.stringify(filename)};\n`;
-
         /* eslint-disable-next-line consistent-return */
-        return { code: result.code, map: result.sourceMap };
+        return {
+          code: `${output.code}\nimport ${JSON.stringify(filename)};\n`,
+          map: output.map,
+        };
       };
 
       if (isDependencyLoad(state, id)) {
@@ -610,15 +615,5 @@ export default function wywInJS({
     },
   };
 
-  publicPlugin = new Proxy<Plugin>(plugin, {
-    get(target, prop) {
-      return target[prop as keyof Plugin];
-    },
-
-    getOwnPropertyDescriptor(target, prop) {
-      return Object.getOwnPropertyDescriptor(target, prop as keyof Plugin);
-    },
-  });
-
-  return publicPlugin;
+  return plugin;
 }

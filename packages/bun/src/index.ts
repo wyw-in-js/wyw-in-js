@@ -8,31 +8,30 @@ import { resolveSync, Transpiler } from 'bun';
 
 import { asyncResolveFallback, stripQueryAndHash } from '@wyw-in-js/shared';
 import type {
+  HostWarning,
   IFileReporterOptions,
   ParallelTransformsOption,
   PluginOptions,
   Preprocessor,
-  WYWTransformDiagnostic,
 } from '@wyw-in-js/transform';
 import {
   createFileReporter,
-  createParallelTransforms,
+  createHostEngine,
+  createHostSession,
   slugify,
-  transform,
-  TransformCacheCollection,
 } from '@wyw-in-js/transform';
 
-// The text of a processor diagnostic, as the CLI prints it.
-const formatTransformDiagnostic = (diagnostic: WYWTransformDiagnostic) => {
-  const location = diagnostic.start
-    ? `${diagnostic.filename}:${diagnostic.start.line}:${
-        diagnostic.start.column + 1
-      }`
-    : diagnostic.filename;
+// The text of a warning: a processor diagnostic as the CLI prints it.
+const formatWarning = (warning: HostWarning): string => {
+  if (warning.source === 'pipeline') return warning.message;
+
+  const location = warning.start
+    ? `${warning.filename}:${warning.start.line}:${warning.start.column + 1}`
+    : warning.filename;
 
   return [
-    `[wyw-in-js] ${diagnostic.severity} [${diagnostic.category}] ${diagnostic.message}`,
-    `  at ${location} (${diagnostic.displayName})`,
+    `[wyw-in-js] ${warning.severity} [${warning.category}] ${warning.message}`,
+    `  at ${location} (${warning.displayName})`,
   ].join('\n');
 };
 
@@ -86,7 +85,6 @@ export default function wywInJS({
   preprocessor,
   ...rest
 }: BunPluginOptions = {}): BunPlugin {
-  const cache = new TransformCacheCollection();
   const filterFn = createFilter(include, exclude);
   const allowNodeModules = transformLibraries ?? nodeModules;
 
@@ -97,14 +95,15 @@ export default function wywInJS({
       const emittedWarnings = new Set<string>();
 
       const { emitter, onDone } = createFileReporter(debug ?? false);
-      const parallelTransforms = createParallelTransforms({
-        onFallback: (message) => {
-          // eslint-disable-next-line no-console
-          console.warn(`[wyw-in-js] ${message}`);
-        },
-        parallel,
-        unsupported: debug ? 'the `debug` option is set' : null,
-      });
+      const onFallback = (message: string) => {
+        // eslint-disable-next-line no-console
+        console.warn(`[wyw-in-js] ${message}`);
+      };
+      if (parallel && debug) {
+        onFallback(
+          'Transforms run on the main thread because the `debug` option is set.'
+        );
+      }
 
       const transpilers = new Map<
         JavaScriptLoader,
@@ -153,11 +152,40 @@ export default function wywInJS({
         console.warn(message);
       };
 
-      // Workers load the transform pipeline while Bun reads the entries.
-      parallelTransforms?.start();
+      // Every processor diagnostic is a warning, whatever its severity, as in
+      // the other integrations: a diagnostic must not fail a build that
+      // passed before. Warnings of the pipeline are printed once per key.
+      const printWarning = (warning: HostWarning) => {
+        if (warning.source === 'pipeline') {
+          emitWarning(warning.message);
+        } else {
+          // eslint-disable-next-line no-console
+          console.warn(formatWarning(warning));
+        }
+      };
+
+      // The session, its cache and its eval runner belong to this build:
+      // `onEnd` closes them. Another build with the same plugin instance runs
+      // its own `setup` and has a session of its own. With workers, the pool
+      // starts with the session and stops when it closes.
+      const session = createHostSession({
+        bundler: {
+          resolve: ({ importer, specifier, stack }) =>
+            asyncResolve(specifier, importer, [...stack]),
+          root: process.cwd(),
+        },
+        engine:
+          parallel && !debug
+            ? createHostEngine({ onFallback, workers: parallel })
+            : undefined,
+        eventEmitter: emitter,
+        onWarning: printWarning,
+        options: { ...rest, keepComments, prefixer, preprocessor },
+      });
+
       build.onEnd(async () => {
         onDone(process.cwd());
-        await parallelTransforms?.dispose();
+        await session.close();
       });
 
       build.onResolve({ filter: /\.wyw\.css$/ }, (args) => ({
@@ -195,56 +223,22 @@ export default function wywInJS({
 
         const code = transpiler.transformSync(rawCode);
 
-        const transformServices = {
-          options: {
-            filename: args.path,
-            pluginOptions: rest,
-            prefixer,
-            keepComments,
-            preprocessor,
-            root: process.cwd(),
-          },
-          cache,
-          emitWarning,
-          eventEmitter: emitter,
-        };
+        const output = await session.transform(
+          { code, filename: args.path },
+          undefined
+        );
+        output.warnings.forEach(printWarning);
 
-        const workerScope = parallelTransforms?.scope('bun', () => ({
-          asyncResolveKey: 'bun',
-          keepComments,
-          pluginOptions: rest,
-          prefixer,
-          preprocessor,
-          root: process.cwd(),
-        }));
-        const result = workerScope
-          ? await workerScope.transform({
-              asyncResolve,
-              code,
-              emitWarning,
-              filename: args.path,
-            })
-          : await transform(transformServices, code, asyncResolve);
-
-        // Every processor diagnostic is a warning, whatever its severity,
-        // as in the other integrations: a diagnostic must not fail a build
-        // that passed before.
-        for (const diagnostic of result.diagnostics ?? []) {
-          // eslint-disable-next-line no-console
-          console.warn(formatTransformDiagnostic(diagnostic));
-        }
-
-        const { cssText } = result;
-
-        if (typeof cssText === 'undefined') {
+        // Without CSS metadata Bun loads the file itself.
+        if (!output.changed) {
           return undefined;
         }
 
-        if (cssText === '') {
-          let contents = result.code;
+        if (output.css === null) {
+          let contents = output.code;
 
-          if (sourceMap && result.sourceMap) {
-            const map = Buffer.from(JSON.stringify(result.sourceMap)).toString(
+          if (sourceMap && output.map) {
+            const map = Buffer.from(JSON.stringify(output.map)).toString(
               'base64'
             );
             contents += `\n//# sourceMappingURL=data:application/json;base64,${map}`;
@@ -256,6 +250,7 @@ export default function wywInJS({
           };
         }
 
+        const cssText = output.css.text;
         const slug = slugify(cssText);
         const cssFilename = `${args.path.replace(
           /\.[cm]?[jt]sx?$/,
@@ -263,17 +258,17 @@ export default function wywInJS({
         )}_${slug}.wyw.css`.replace(/\\/g, path.posix.sep);
 
         let nextCssText = cssText;
-        let contents = `${result.code}\nimport ${JSON.stringify(
+        let contents = `${output.code}\nimport ${JSON.stringify(
           cssFilename
         )};\n`;
 
-        if (sourceMap && result.cssSourceMapText) {
-          const map = Buffer.from(result.cssSourceMapText).toString('base64');
+        if (sourceMap && output.css.map) {
+          const map = Buffer.from(output.css.map).toString('base64');
           nextCssText += `/*# sourceMappingURL=data:application/json;base64,${map}*/`;
         }
 
-        if (sourceMap && result.sourceMap) {
-          const map = Buffer.from(JSON.stringify(result.sourceMap)).toString(
+        if (sourceMap && output.map) {
+          const map = Buffer.from(JSON.stringify(output.map)).toString(
             'base64'
           );
           contents += `//# sourceMappingURL=data:application/json;base64,${map}\n`;

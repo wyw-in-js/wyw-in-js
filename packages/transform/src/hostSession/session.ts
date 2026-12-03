@@ -80,7 +80,17 @@ export const createHostSession: CreateHostSession = <TContext>(
   const { bundler } = input;
   const engine = input.engine ?? createJsEngine();
   const ownsEngine = input.engine === undefined;
-  const onWarning = input.onWarning ?? defaultOnWarning;
+  const handleWarning = input.onWarning ?? defaultOnWarning;
+  // A warning that no output carries has no caller to fail: an exception of
+  // the handler would reject a call with an error that is not its own, or
+  // escape into the engine. The session goes on with the next warning.
+  const onWarning = (warning: HostWarning, context: TContext | undefined) => {
+    try {
+      handleWarning(warning, context);
+    } catch {
+      // Ignored on purpose, see above.
+    }
+  };
   const calls = new Map<number, PendingCall<TContext>>();
   const running = new Set<Promise<unknown>>();
   // By the filename of the root as the bundler gave it, with its query.
@@ -122,7 +132,7 @@ export const createHostSession: CreateHostSession = <TContext>(
         source: 'pipeline',
       };
       if (call) call.warnings.push(warning);
-      else onWarning(warning);
+      else onWarning(warning, contextOf(callId));
     },
   };
 
@@ -179,6 +189,11 @@ export const createHostSession: CreateHostSession = <TContext>(
         toMatchFiles(file.filename, output.dependencies)
       );
       return output;
+    } catch (error) {
+      // A rejected call has no output to carry its warnings: they often
+      // explain the error, so they go to `onWarning` before it.
+      call.warnings.forEach((warning) => onWarning(warning, call.context));
+      throw error;
     } finally {
       calls.delete(callId);
       lastSettled = { context: call.context };
