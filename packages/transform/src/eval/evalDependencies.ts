@@ -2,7 +2,10 @@ import path from 'path';
 
 import { isBuiltinSpecifier, stripQueryAndHash } from '@wyw-in-js/shared';
 
+import type { DependencyResolution } from '../types';
+
 import { isVirtualSpecifier } from './brokerSession';
+import type { RuntimeDependency } from './protocol';
 
 type DependencyGraphEntrypoint = {
   dependencies?: ReadonlyMap<string, { resolved: string | null }>;
@@ -28,6 +31,12 @@ const isWatchableModule = (specifier: string, resolved: string) => {
   return path.isAbsolute(filename) && !isNodeModulesFile(filename);
 };
 
+export type EvalDependencies = {
+  dependencies: string[];
+  /** Pairs for root specifiers that the root's own resolutions lack. */
+  dependencyResolutions: DependencyResolution[];
+};
+
 /**
  * Lists the modules an evaluated root depended on.
  *
@@ -39,18 +48,59 @@ const isWatchableModule = (specifier: string, resolved: string) => {
  * module reused from an earlier evaluation is not loaded again, but its value
  * still depends on everything it imported.
  *
+ * Runtime fallbacks come from the runner, for every variant of its linked
+ * graph. A fallback of the root keeps its specifier; the file it loaded pairs
+ * with the specifier when the root's resolutions have no pair for it (the
+ * first such fallback wins), and is listed by path when the pair names
+ * another file. A fallback of another module is listed by path. A dynamic
+ * import that the root executed keeps its specifier and adds nothing else; one
+ * of another module adds nothing.
+ *
  * Packages under `node_modules` are not followed.
  */
 export const collectEvalDependencies = (
   rootId: string,
-  runtimeSpecifiers: Iterable<string>,
+  runtimeDependencies: readonly RuntimeDependency[],
   getEntrypoint: GetDependencyGraphEntrypoint
-): string[] => {
-  const direct = new Set(runtimeSpecifiers);
+): EvalDependencies => {
+  const direct = new Set<string>();
   const visited = new Set([rootId]);
   const pending: string[] = [];
+  const runtimeFiles: string[] = [];
+  const dependencyResolutions: DependencyResolution[] = [];
+  const rootDependencies = getEntrypoint(rootId)?.dependencies;
+  const pairs = new Map<string, string>();
+  rootDependencies?.forEach(({ resolved }, specifier) => {
+    if (resolved !== null) pairs.set(specifier, resolved);
+  });
 
-  getEntrypoint(rootId)?.dependencies?.forEach((dependency, specifier) => {
+  runtimeDependencies.forEach(({ importer, kind, resolved, specifier }) => {
+    if (isBuiltinSpecifier(specifier) || isVirtualSpecifier(specifier)) {
+      return;
+    }
+
+    if (importer === rootId) {
+      direct.add(specifier);
+    }
+    if (kind === 'dynamic-import' || resolved === null) return;
+
+    if (importer === rootId) {
+      const paired = pairs.get(specifier);
+      if (paired === undefined) {
+        pairs.set(specifier, resolved);
+        dependencyResolutions.push({ resolved, source: specifier });
+        return;
+      }
+
+      if (stripQueryAndHash(paired) === stripQueryAndHash(resolved)) return;
+    }
+
+    if (isWatchableModule(specifier, resolved)) {
+      runtimeFiles.push(stripQueryAndHash(resolved));
+    }
+  });
+
+  rootDependencies?.forEach((dependency, specifier) => {
     const { resolved } = dependency;
     if (
       resolved === null ||
@@ -86,5 +136,10 @@ export const collectEvalDependencies = (
     );
   }
 
-  return [...direct, ...transitive];
+  return {
+    dependencies: Array.from(
+      new Set([...direct, ...transitive, ...runtimeFiles])
+    ),
+    dependencyResolutions,
+  };
 };

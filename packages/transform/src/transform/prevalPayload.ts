@@ -3,10 +3,14 @@ import { isPlainObject } from '@wyw-in-js/shared';
 import type { EvalStrategy } from '@wyw-in-js/shared';
 import { isDeepStrictEqual } from 'util';
 
+import type { DependencyResolution } from '../types';
+
 export type PrevalPayloadSource = 'eval' | 'static';
 
 export type PrevalPayload = {
   dependencies: string[];
+  /** Resolutions of root specifiers that only evaluation resolved. */
+  dependencyResolutions?: DependencyResolution[];
   sources: Map<string, PrevalPayloadSource>;
   values: ValueCache;
 };
@@ -14,6 +18,7 @@ export type PrevalPayload = {
 export type CreatePrevalPayloadInput = {
   emitWarning?: (message: string) => void;
   evalDependencies?: readonly string[];
+  evalDependencyResolutions?: readonly DependencyResolution[];
   evalValues?: Map<string, unknown> | null;
   filename: string;
   strategy: EvalStrategy;
@@ -221,6 +226,7 @@ const handleDisagreement = (
 export const createPrevalPayload = ({
   emitWarning,
   evalDependencies = [],
+  evalDependencyResolutions = [],
   evalValues,
   filename,
   strategy,
@@ -229,6 +235,7 @@ export const createPrevalPayload = ({
   staticValues,
 }: CreatePrevalPayloadInput): PrevalPayload => {
   const dependencies: string[] = [];
+  const dependencyResolutions: DependencyResolution[] = [];
   const sources = new Map<string, PrevalPayloadSource>();
   const values: ValueCache = new Map();
   const staticOpaqueValueNames = new Set(staticNullWYWMetaExtendsHelpers);
@@ -237,6 +244,7 @@ export const createPrevalPayload = ({
     evalDependencies.forEach((dependency) =>
       addUnique(dependencies, dependency)
     );
+    dependencyResolutions.push(...evalDependencyResolutions);
     evalValues?.forEach((value, name) => {
       values.set(name, value);
       sources.set(String(name), 'eval');
@@ -273,6 +281,7 @@ export const createPrevalPayload = ({
 
   return {
     dependencies,
+    ...(dependencyResolutions.length > 0 ? { dependencyResolutions } : {}),
     sources,
     values,
   };

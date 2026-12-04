@@ -10,21 +10,27 @@ import vm from 'node:vm';
 import path from 'node:path';
 import NativeModule, { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { Minimatch } from 'minimatch';
 // The `eval` subpath of the shared package keeps the runner startup light. The
 // lint resolver does not read package `exports`; Node resolves it.
 /* eslint-disable import/no-unresolved */
 import {
+  DEFAULT_EVAL_OPTIONS,
   EVAL_LOAD_CACHE_SIZE,
   EVAL_RESOLVE_CACHE_SIZE,
   LruCache,
   canonicalizeForHash,
+  createNativeResolver,
   decodeGlobals,
   deserializeError,
   deserializeValue,
+  findImportOverride,
+  getNativeFallbackPolicy,
   isBuiltinSpecifier,
   isFeatureEnabled,
   isPlainObject,
+  normalizeResolvedId,
+  resolveFromImporter,
+  resolveMockSpecifier,
   serializeError,
   serializePreval,
   serializeValue,
@@ -135,125 +141,10 @@ export const isBarePackageSubpath = (id) => {
   return id.includes('/');
 };
 
-// Resolves `specifier` from `importerFile` like require.resolve, but with the
-// export conditions the broker sent in INIT for this edge kind, so a specifier
-// the runner resolves on its own lands where the broker would resolve it.
-// Without configured conditions Node's defaults apply, as they always did.
-export const resolveFromImporter = (
-  specifier,
-  importerFile,
-  kind,
-  evalOptions,
-  nodeRequire = null
-) => {
-  const conditions =
-    kind === 'require'
-      ? evalOptions.conditions?.require
-      : evalOptions.conditions?.import;
-  if (!conditions) {
-    const importerRequire =
-      nodeRequire ?? createRequire(pathToFileURL(importerFile).href);
-    return importerRequire.resolve(specifier);
-  }
-
-  const parent = {
-    id: importerFile,
-    filename: importerFile,
-    paths: NativeModule._nodeModulePaths(path.dirname(importerFile)),
-  };
-  const options = { conditions: new Set(conditions) };
-  try {
-    return NativeModule._resolveFilename(specifier, parent, false, options);
-  } catch (error) {
-    // A conditional wildcard export such as "./src/*" may map to an
-    // extensionless target, so retry the known extensions. Only for
-    // extensionless relative, absolute and package subpath ids: guessing an
-    // extension for a package root such as "@scope/pkg" would name another
-    // package ("@scope/pkg.js").
-    const canRetry =
-      error?.code === 'MODULE_NOT_FOUND' &&
-      path.extname(specifier) === '' &&
-      (specifier.startsWith('.') ||
-        path.isAbsolute(specifier) ||
-        isBarePackageSubpath(specifier));
-    if (!canRetry) throw error;
-
-    const extensions = evalOptions.extensions ?? [];
-    for (let index = 0; index < extensions.length; index += 1) {
-      try {
-        return NativeModule._resolveFilename(
-          `${specifier}${extensions[index]}`,
-          parent,
-          false,
-          options
-        );
-      } catch {
-        // Try the next extension.
-      }
-    }
-    throw error;
-  }
-};
-
-const normalizeResolvedId = (
-  resolvedId,
-  specifier,
-  importer,
-  evalOptions,
-  kind
-) => {
-  const stripped = stripQueryAndHash(resolvedId);
-  if (!stripped) return resolvedId;
-  if (path.extname(stripped)) return resolvedId;
-
-  const isFileSpecifier =
-    specifier.startsWith('.') || path.isAbsolute(specifier);
-  if (!isFileSpecifier && !path.isAbsolute(stripped)) {
-    return resolvedId;
-  }
-
-  let candidate = stripped;
-  if (!path.isAbsolute(candidate)) {
-    if (!importer) {
-      return resolvedId;
-    }
-    const importerFile = stripQueryAndHash(importer);
-    candidate = path.resolve(path.dirname(importerFile), candidate);
-  }
-
-  const suffix = resolvedId.slice(stripped.length);
-  const resolvedExtensions = evalOptions.extensions ?? [];
-  for (let index = 0; index < resolvedExtensions.length; index += 1) {
-    const ext = resolvedExtensions[index];
-    const fileCandidate = `${candidate}${ext}`;
-    if (fs.existsSync(fileCandidate)) {
-      return `${fileCandidate}${suffix}`;
-    }
-
-    const indexCandidate = path.join(candidate, `index${ext}`);
-    if (fs.existsSync(indexCandidate)) {
-      return `${indexCandidate}${suffix}`;
-    }
-  }
-
-  if (importer) {
-    try {
-      const resolved = resolveFromImporter(
-        stripQueryAndHash(specifier),
-        stripQueryAndHash(importer),
-        kind,
-        evalOptions
-      );
-      if (resolved && resolved !== stripped) {
-        return `${resolved}${suffix}`;
-      }
-    } catch {
-      // ignore fallback failures
-    }
-  }
-
-  return resolvedId;
-};
+// The runner resolves what it reaches itself (a require() of evaluated code, a
+// bare external id, a mock) with the same function the broker uses for mocks;
+// the eval-runner-core tests call it through this module.
+export { resolveFromImporter };
 
 const isNodeModulesId = (id) => {
   if (!id) return false;
@@ -268,55 +159,6 @@ const mergeOnly = (current, next) => {
     return ['*'];
   }
   return Array.from(new Set([...current, ...next]));
-};
-
-const toCanonicalFileKey = (resolved, root) => {
-  const rootDir = root ? path.resolve(root) : process.cwd();
-  const normalizedResolved = path.resolve(resolved);
-  let relative = path.relative(rootDir, normalizedResolved);
-
-  if (path.sep !== path.posix.sep) {
-    relative = relative.split(path.sep).join(path.posix.sep);
-  }
-
-  if (!relative.startsWith('.')) {
-    relative = `./${relative}`;
-  }
-
-  return relative;
-};
-
-const toImportKey = ({ source, resolved, root }) => {
-  const isFileImport = source.startsWith('.') || path.isAbsolute(source);
-  if (isFileImport && resolved) {
-    return { key: toCanonicalFileKey(resolved, root), kind: 'file' };
-  }
-  return { key: source, kind: 'package' };
-};
-
-const minimatchOptions = {
-  dot: true,
-  nocomment: true,
-  nonegate: true,
-};
-
-const compileImportOverrides = (importOverrides) => {
-  const matchers = Object.entries(importOverrides)
-    .map(([pattern, override]) => ({
-      matcher: new Minimatch(pattern, minimatchOptions),
-      override,
-      pattern,
-    }))
-    .sort((a, b) => b.pattern.length - a.pattern.length);
-
-  return { matchers };
-};
-
-const resolveMockSpecifier = ({ mock, importer, root }) => {
-  const specifier =
-    mock.startsWith('.') && root ? path.resolve(root, mock) : mock;
-  const nodeRequire = createRequire(pathToFileURL(importer).href);
-  return nodeRequire.resolve(specifier);
 };
 
 const isFullModuleLoad = (loaded) =>
@@ -336,15 +178,20 @@ const toVersionedModuleIdentifier = (id, hash) => {
 // a normal session transition into an unhandled rejection.
 const abandonStaleSession = () => new Promise(() => {});
 
+// `exports` and `module` are shared by every variant of a module file;
+// `require` and the dynamic import belong to the variant, so that each runtime
+// fallback is recorded on the variant that reached it. The variant is found by
+// the `import.meta` of its own module.
 const buildPreamble = (id) =>
   [
     `const __wyw_module = __wyw_getModule(${JSON.stringify(id)});`,
+    `const __wyw_variant = __wyw_getVariant(import.meta);`,
     `let exports = __wyw_module.exports;`,
     `const module = __wyw_module.module;`,
-    `const require = __wyw_module.require;`,
+    `const require = __wyw_variant.require;`,
     `const __filename = __wyw_module.filename;`,
     `const __dirname = __wyw_module.dirname;`,
-    `const __wyw_dynamic_import = __wyw_module.dynamicImport;`,
+    `const __wyw_dynamic_import = __wyw_variant.dynamicImport;`,
     ``,
   ].join('\n');
 
@@ -682,31 +529,14 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     };
   };
 
-  const compiledOverridesCache = new WeakMap();
-
-  const getImportOverride = (importOverrides, key) => {
-    if (!importOverrides) return undefined;
-    const direct = importOverrides[key];
-    if (direct) return direct;
-
-    let compiled = compiledOverridesCache.get(importOverrides);
-    if (!compiled) {
-      compiled = compileImportOverrides(importOverrides);
-      compiledOverridesCache.set(importOverrides, compiled);
-    }
-
-    return compiled.matchers.find(({ matcher }) => matcher.match(key))
-      ?.override;
-  };
-
   const state = {
     context: null,
     teardown: null,
     happyDomEnabled: null,
     globalsSignature: null,
     evalOptions: {
-      errors: 'strict',
-      require: 'warn-and-run',
+      errors: DEFAULT_EVAL_OPTIONS.errors,
+      require: DEFAULT_EVAL_OPTIONS.require,
       globals: {},
       importOverrides: undefined,
       root: undefined,
@@ -716,6 +546,51 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     debugEvalFiles: false,
     entrypoint: 'eval-runner',
   };
+
+  // Oxc's resolver, for the specifiers the runner resolves itself with the
+  // configured export conditions. `oxc-resolver` is loaded on the first such
+  // resolution; its factories are cached by their options for the life of the
+  // runner.
+  let nativeResolver = null;
+  const nativeResolve = (params) => {
+    if (!nativeResolver) {
+      const { ResolverFactory } = createRequire(import.meta.url)(
+        'oxc-resolver'
+      );
+      nativeResolver = createNativeResolver(
+        (options) => new ResolverFactory(options)
+      );
+    }
+    return nativeResolver.resolve(params);
+  };
+
+  const resolveFromImporterFile = (
+    specifier,
+    importerFile,
+    kind,
+    nodeRequire
+  ) =>
+    resolveFromImporter(specifier, importerFile, kind, state.evalOptions, {
+      nativeResolve,
+      nodeRequire,
+    });
+
+  // Normalizes an id from the broker the way the broker does: the runner's own
+  // resolution stands in for the broker's native resolver.
+  const normalizeEvalId = (resolvedId, specifier, importer, kind) =>
+    normalizeResolvedId(
+      resolvedId,
+      { importer, kind, specifier },
+      {
+        extensions: state.evalOptions.extensions ?? [],
+        native: (request) =>
+          resolveFromImporterFile(
+            request.specifier,
+            request.importer,
+            request.kind
+          ),
+      }
+    );
 
   const moduleCache = new LruCache(EVAL_LOAD_CACHE_SIZE);
   const moduleHashes = new Map();
@@ -747,6 +622,40 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
   // re-serialization across eval sessions — same variant = same namespace =
   // same exports the broker already has cached.
   const sentNamespaceIdentifiers = new Map();
+
+  // The state of each module variant: the LOAD id, the identifier of its
+  // SourceTextModule (the LOAD id with the hash of the variant), the runtime
+  // fallbacks it reached and the states of the modules it linked or imported.
+  // It belongs to one SourceTextModule: moduleStates gives it by the module,
+  // variantsByImportMeta by the `import.meta` of the module, which the
+  // preamble passes. It lives as long as that module, so a graph that is
+  // reused keeps its records.
+  const moduleStates = new WeakMap();
+  const variantsByImportMeta = new WeakMap();
+  // Synthetic modules that a runtime fallback loaded, with the file it loaded
+  // (null when only a bare id is known).
+  const fallbackModules = new WeakMap();
+
+  const createVariantState = (id, vid) => ({
+    edges: new Set(),
+    moduleId: id,
+    records: new Map(),
+    vid,
+  });
+
+  // A variant records each runtime dependency once per kind, specifier and
+  // file. The kind is 'fallback' for a runtime fallback and 'dynamic-import'
+  // for an executed dynamic import, which is no fallback by itself.
+  const addRuntimeRecord = (variant, kind, specifier, resolved) => {
+    const key = `${kind}\0${specifier}\0${resolved ?? ''}`;
+    if (variant.records.has(key)) return;
+    variant.records.set(key, {
+      kind,
+      importer: variant.moduleId,
+      specifier,
+      resolved: resolved ?? null,
+    });
+  };
 
   const resetModuleState = () => {
     moduleCache.clear();
@@ -899,14 +808,13 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
 
   const warnedRequires = new Set();
 
-  const getEvalRequireOverride = (specifier, resolved) => {
-    const keyInfo = toImportKey({
-      source: specifier,
+  const getEvalRequireOverride = (specifier, resolved) =>
+    findImportOverride({
+      importOverrides: state.evalOptions.importOverrides,
       resolved,
       root: state.evalOptions.root,
-    });
-    return getImportOverride(state.evalOptions.importOverrides, keyInfo.key);
-  };
+      source: specifier,
+    }).override;
 
   // Decides whether eval is allowed to pull a real runtime dependency in, and
   // reports it when it is. Shared by the require() fallback and by the import()
@@ -919,13 +827,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     override,
     mockTarget = null,
   }) => {
-    const basePolicy =
-      state.evalOptions.require === 'warn-and-run' ? 'warn' : 'error';
-    let policy = override?.unknown ?? (override ? 'allow' : basePolicy);
-    if (state.evalOptions.require === 'off' && policy !== 'error') {
-      policy = 'error';
-    }
-
+    const policy = getNativeFallbackPolicy(state.evalOptions.require, override);
     if (policy === 'error') {
       throw new Error(
         [
@@ -963,7 +865,9 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     });
   };
 
-  const createRequireFn = (importer) => {
+  // onFallback(specifier, file) hears of every runtime fallback that the policy
+  // let through, before it loads; the file is the mock target for a mock.
+  const createRequireFn = (importer, onFallback = NOOP) => {
     const importerFile = stripQueryAndHash(importer);
     const nodeRequire = createRequire(pathToFileURL(importerFile).href);
 
@@ -1033,38 +937,30 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
           added.push(ext);
         });
 
-        let resolved = hasResolvedOverride
+        const resolved = hasResolvedOverride
           ? stripQueryAndHash(resolvedOverride)
-          : resolveFromImporter(
-              stripQueryAndHash(specifier),
-              importerFile,
-              'require',
-              state.evalOptions,
-              nodeRequire
+          : stripQueryAndHash(
+              resolveFromImporterFile(
+                specifier,
+                importerFile,
+                'require',
+                nodeRequire
+              )
             );
-
-        const isFileSpecifier =
-          specifier.startsWith('.') || path.isAbsolute(specifier);
-        if (
-          isFileSpecifier &&
-          path.extname(specifier) === '' &&
-          resolved.endsWith('.cjs')
-        ) {
-          const candidate = `${resolved.slice(0, -4)}.js`;
-          if (fs.existsSync(candidate)) {
-            resolved = candidate;
-          }
-        }
 
         const override = getEvalRequireOverride(specifier, resolved);
 
         let finalResolved = resolved;
         if (override?.mock) {
           finalResolved = resolveMockSpecifier({
-            mock: override.mock,
             importer: importerFile,
+            kind: 'require',
+            mock: override.mock,
+            nativeResolve,
+            options: state.evalOptions,
             root: state.evalOptions.root,
-            stack: [importerFile],
+            source: specifier,
+            stack: [importerFile, state.entrypoint],
           });
         }
 
@@ -1075,6 +971,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
           override,
           mockTarget: override?.mock ? finalResolved : null,
         });
+        onFallback(specifier, finalResolved);
 
         return nodeRequire(finalResolved);
       } finally {
@@ -1125,11 +1022,10 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     // as a bare id. Dynamic import resolves bare ids relative to this runner,
     // unlike the old createRequire(importer) path, so resolve the id from the
     // evaluated importer before switching loaders.
-    const importerResolved = resolveFromImporter(
+    const importerResolved = resolveFromImporterFile(
       target,
       stripQueryAndHash(importer),
-      kind,
-      state.evalOptions
+      kind
     );
     if (path.isAbsolute(importerResolved)) {
       return {
@@ -1162,7 +1058,12 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     const task = (async () => {
       const start = Date.now();
       debug('external:start', { specifier, resolvedId, importer });
-      const requireFn = createRequireFn(importer);
+      // Set when a branch that checks the eval.require policy loads the module:
+      // the module then stands for a runtime fallback of whoever imports it.
+      let fallbackFile;
+      const requireFn = createRequireFn(importer, (_specifier, file) => {
+        fallbackFile = file;
+      });
       const resolvedFile = resolvedId ? stripQueryAndHash(resolvedId) : null;
       const importTarget =
         resolvedFile && path.isAbsolute(resolvedFile)
@@ -1206,6 +1107,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
             specifier,
             kind
           );
+          fallbackFile = resolvedImport.resolvedFile;
           value = unwrapCjsNamespace(
             await import(resolvedImport.target),
             resolvedImport.resolvedFile
@@ -1270,6 +1172,9 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       if (!isSessionActive(sessionId)) return abandonStaleSession();
 
       const module = createSyntheticModule(cacheId, toSyntheticExports(value));
+      if (fallbackFile !== undefined) {
+        fallbackModules.set(module, fallbackFile);
+      }
       debug('external:done', {
         specifier,
         resolvedId,
@@ -1332,7 +1237,8 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
             specifier,
             referencingModule.identifier,
             'import',
-            sessionId
+            sessionId,
+            moduleStates.get(referencingModule)
           )
         );
         if (!isSessionActive(sessionId)) return abandonStaleSession();
@@ -1379,12 +1285,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     return linking;
   };
 
-  resolveModule = async (
-    specifier,
-    importer,
-    kind,
-    sessionId = activeSessionId
-  ) => {
+  const resolveModuleOfFile = async (specifier, importer, kind, sessionId) => {
     if (!isSessionActive(sessionId)) return abandonStaleSession();
     const importerId = toSourceModuleId(importer);
     if (env.WYW_DEBUG_EVAL_RESOLVE) {
@@ -1424,11 +1325,10 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
         );
       }
 
-      const normalized = normalizeResolvedId(
+      const normalized = normalizeEvalId(
         cached.resolvedId,
         specifier,
         importerId,
-        state.evalOptions,
         kind
       );
       const treatExternal = shouldLoadAsExternalModule(
@@ -1474,13 +1374,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       }
 
       const normalized = resolved.resolvedId
-        ? normalizeResolvedId(
-            resolved.resolvedId,
-            specifier,
-            importerId,
-            state.evalOptions,
-            kind
-          )
+        ? normalizeEvalId(resolved.resolvedId, specifier, importerId, kind)
         : resolved.resolvedId;
       if (env.WYW_DEBUG_EVAL_RESOLVE) {
         writeStderr(
@@ -1541,6 +1435,38 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
         resolveInFlight.delete(key);
       }
     }
+  };
+
+  // Resolution does not depend on the variant of the importer, so it is
+  // cached per file; the edge it makes belongs to the importing variant:
+  // `importer` is the identifier of the importing module (or of the variant
+  // whose dynamic import asked), and `variant` its state.
+  resolveModule = async (
+    specifier,
+    importer,
+    kind,
+    sessionId = activeSessionId,
+    variant = undefined
+  ) => {
+    const module = await resolveModuleOfFile(
+      specifier,
+      importer,
+      kind,
+      sessionId
+    );
+    if (variant) {
+      if (fallbackModules.has(module)) {
+        addRuntimeRecord(
+          variant,
+          'fallback',
+          specifier,
+          fallbackModules.get(module)
+        );
+      } else if (moduleStates.has(module)) {
+        variant.edges.add(moduleStates.get(module));
+      }
+    }
+    return module;
   };
 
   const loadModuleUnqueued = async (
@@ -1697,12 +1623,15 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
         resetSingleModuleState(id, cached);
       }
 
+      const vid = toVersionedModuleIdentifier(id, loaded.hash);
+      const variantState = createVariantState(id, vid);
       const module = new vm.SourceTextModule(
         `${buildPreamble(id)}${loaded.code ?? ''}`,
         {
           context: state.context,
-          identifier: toVersionedModuleIdentifier(id, loaded.hash),
+          identifier: vid,
           initializeImportMeta(meta, targetModule) {
+            variantsByImportMeta.set(meta, variantState);
             const identifier =
               typeof targetModule.identifier === 'string'
                 ? targetModule.identifier
@@ -1719,11 +1648,13 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
               specifier,
               referencingModule.identifier,
               'dynamic-import',
-              dynamicSessionId
+              dynamicSessionId,
+              moduleStates.get(referencingModule)
             );
           },
         }
       );
+      moduleStates.set(module, variantState);
 
       if (usePrimaryCache) {
         moduleCache.set(id, module);
@@ -1776,7 +1707,11 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     }
   };
 
-  const createDynamicImportFn = (importer, sessionRef) => {
+  // The dynamic import of `variant`: resolveModule records the edge on the
+  // variant, and every import with a string specifier is recorded on it
+  // before it resolves. Warnings name the module by its LOAD id.
+  const createDynamicImportFn = (variant, sessionRef) => {
+    const importer = variant.moduleId;
     return async (specifier) => {
       const sessionId = sessionRef.id;
       if (typeof specifier !== 'string') {
@@ -1804,12 +1739,14 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
         importer,
         specifier,
       });
+      addRuntimeRecord(variant, 'dynamic-import', specifier, null);
 
       const resolved = await resolveModule(
         specifier,
-        importer,
+        variant.vid,
         'dynamic-import',
-        sessionId
+        sessionId,
+        variant
       );
       if (!isSessionActive(sessionId)) return abandonStaleSession();
       await linkModule(resolved, sessionId);
@@ -1832,7 +1769,7 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     };
   };
 
-  const getModuleData = (id, sessionRef = activeSessionRef) => {
+  const getModuleData = (id) => {
     const cached = moduleData.get(id);
     if (cached) return cached;
 
@@ -1842,14 +1779,72 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     const data = {
       exports: exportsValue,
       module: moduleObj,
-      require: createRequireFn(id),
       filename,
       dirname: path.dirname(filename),
-      dynamicImport: createDynamicImportFn(id, sessionRef),
     };
 
     moduleData.set(id, data);
     return data;
+  };
+
+  // The require and the dynamic import of the variant whose module has
+  // `importMeta`. A require() fallback and an executed dynamic import are
+  // recorded on the variant.
+  const getVariantFunctions = (importMeta, sessionRef) => {
+    const variant = variantsByImportMeta.get(importMeta);
+    return {
+      require: createRequireFn(variant.vid, (specifier, file) =>
+        addRuntimeRecord(variant, 'fallback', specifier, file)
+      ),
+      dynamicImport: createDynamicImportFn(variant, sessionRef),
+    };
+  };
+
+  // Walks the linked graph of `rootModule` over the edges of its variants,
+  // modules reused from earlier evaluations included. Returns the runtime
+  // records of every variant on the way, and the LOAD ids of the modules that
+  // have a fallback at or below them.
+  const collectRuntimeFallbacks = (rootModule) => {
+    const visited = new Set();
+    const root = moduleStates.get(rootModule);
+    const queue = root ? [root] : [];
+    for (let index = 0; index < queue.length; index += 1) {
+      const variant = queue[index];
+      if (!visited.has(variant)) {
+        visited.add(variant);
+        variant.edges.forEach((edge) => queue.push(edge));
+      }
+    }
+
+    const importers = new Map();
+    const runtimeDependencies = [];
+    const marked = [];
+    visited.forEach((variant) => {
+      variant.edges.forEach((edge) => {
+        if (!importers.has(edge)) importers.set(edge, []);
+        importers.get(edge).push(variant);
+      });
+      let hasFallback = false;
+      variant.records.forEach((record) => {
+        runtimeDependencies.push(record);
+        if (record.kind === 'fallback') hasFallback = true;
+      });
+      if (hasFallback) marked.push(variant);
+    });
+
+    const markedSet = new Set(marked);
+    for (let index = 0; index < marked.length; index += 1) {
+      importers.get(marked[index])?.forEach((importer) => {
+        if (markedSet.has(importer)) return;
+        markedSet.add(importer);
+        marked.push(importer);
+      });
+    }
+
+    const runtimeFallbackModules = Array.from(
+      new Set(marked.map((variant) => variant.moduleId))
+    );
+    return { runtimeDependencies, runtimeFallbackModules };
   };
 
   const collectModuleExports = () => {
@@ -1946,17 +1941,8 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     return { debugEvalFiles, modules: exportsByModule };
   };
 
-  async function evaluateEntrypoint(id) {
-    const sessionId = activeSessionId;
-    const evalStart = Date.now();
-    debug('eval:start', id);
-    const module = await loadModule(id, id, id, sessionId);
-    debug('eval:loaded', { id, durationMs: Date.now() - evalStart });
-    await linkModule(module, sessionId);
-    debug('eval:linked', { id, durationMs: Date.now() - evalStart });
-    await module.evaluate();
-    debug('eval:evaluated', { id, durationMs: Date.now() - evalStart });
-
+  // The values of `__wywPreval` of the evaluated module.
+  const getPrevalValues = (id, module) => {
     const data = getModuleData(id);
     const exportsValue = data.module.exports;
     const hasPrevalExport =
@@ -1966,19 +1952,12 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
     const { namespace } = module;
     const hasPrevalNamespace =
       namespace && typeof namespace === 'object' && '__wywPreval' in namespace;
-
-    const { debugEvalFiles, modules } = collectModuleExports();
-
-    if (!hasPrevalExport && !hasPrevalNamespace) {
-      return { debugEvalFiles, values: null, modules };
-    }
+    if (!hasPrevalExport && !hasPrevalNamespace) return null;
 
     const preval = hasPrevalExport
       ? exportsValue.__wywPreval
       : namespace.__wywPreval;
-    if (!preval || typeof preval !== 'object') {
-      return { debugEvalFiles, values: null, modules };
-    }
+    if (!preval || typeof preval !== 'object') return null;
 
     const values = {};
     const debugPreval = state.debugEvalFiles ? {} : undefined;
@@ -1998,6 +1977,26 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       }
     });
 
+    return { debugPreval, values };
+  };
+
+  async function evaluateEntrypoint(id) {
+    const sessionId = activeSessionId;
+    const evalStart = Date.now();
+    debug('eval:start', id);
+    const module = await loadModule(id, id, id, sessionId);
+    debug('eval:loaded', { id, durationMs: Date.now() - evalStart });
+    await linkModule(module, sessionId);
+    debug('eval:linked', { id, durationMs: Date.now() - evalStart });
+    await module.evaluate();
+    debug('eval:evaluated', { id, durationMs: Date.now() - evalStart });
+
+    const { debugEvalFiles, modules } = collectModuleExports();
+    const preval = getPrevalValues(id, module);
+    // After the values: a lazy value of `__wywPreval` may reach a fallback.
+    const fallbacks = collectRuntimeFallbacks(module);
+
+    const debugPreval = preval?.debugPreval;
     if (debugEvalFiles && debugPreval && Object.keys(debugPreval).length) {
       debugEvalFiles[id] = {
         ...(debugEvalFiles[id] ?? {}),
@@ -2005,7 +2004,12 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       };
     }
 
-    return { debugEvalFiles, values, modules };
+    return {
+      ...fallbacks,
+      debugEvalFiles,
+      modules,
+      values: preval?.values ?? null,
+    };
   }
 
   const handleMessage = async (message) => {
@@ -2088,8 +2092,9 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
               __dirname: path.dirname(nextEntrypoint),
               __filename: nextEntrypoint,
               ...nextEvalOptions.globals,
-              __wyw_getModule: (moduleId) =>
-                getModuleData(moduleId, activeSessionRef),
+              __wyw_getModule: getModuleData,
+              __wyw_getVariant: (importMeta) =>
+                getVariantFunctions(importMeta, activeSessionRef),
             });
             state.globalsSignature = nextGlobalsSignature;
             debug('init:reuse', Date.now() - initStart);
@@ -2115,8 +2120,9 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
             state.features,
             {
               ...state.evalOptions.globals,
-              __wyw_getModule: (moduleId) =>
-                getModuleData(moduleId, nextSessionRef),
+              __wyw_getModule: getModuleData,
+              __wyw_getVariant: (importMeta) =>
+                getVariantFunctions(importMeta, nextSessionRef),
             }
           );
           if (!isSessionActive(initSessionId)) {
@@ -2146,9 +2152,13 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
       case 'EVAL': {
         evictedThisSession.clear();
         try {
-          const { debugEvalFiles, values, modules } = await evaluateEntrypoint(
-            message.payload.id
-          );
+          const {
+            debugEvalFiles,
+            values,
+            modules,
+            runtimeDependencies,
+            runtimeFallbackModules,
+          } = await evaluateEntrypoint(message.payload.id);
           send({
             type: 'EVAL_RESULT',
             id: message.id,
@@ -2157,6 +2167,8 @@ export const createEvalRunner = ({ send, writeStderr, env }) => {
               values,
               modules,
               evictedIds: Array.from(evictedThisSession),
+              runtimeDependencies,
+              runtimeFallbackModules,
             },
           });
         } catch (error) {

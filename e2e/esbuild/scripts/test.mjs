@@ -112,6 +112,30 @@ const main = async () => {
     'fixtures/dangerous-controls/expected.css',
     'execute'
   );
+  // A mock through the `#imports` of the importer's package takes effect. File
+  // keys start with `./`, which a leading `**` does not match.
+  await runFixture(
+    'fixtures/import-overrides/index.js',
+    'fixtures/import-overrides/expected.css',
+    'execute',
+    {
+      importOverrides: {
+        './**/import-overrides/theme.js': { mock: '#theme' },
+      },
+    }
+  );
+  // The same mock is resolved with the configured export conditions.
+  await runFixture(
+    'fixtures/import-overrides/index.js',
+    'fixtures/import-overrides/expected.css',
+    'execute',
+    {
+      conditionNames: ['custom', '...'],
+      importOverrides: {
+        './**/import-overrides/theme.js': { mock: '#theme' },
+      },
+    }
+  );
 };
 
 main().then(

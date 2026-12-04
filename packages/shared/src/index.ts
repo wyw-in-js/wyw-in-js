@@ -10,10 +10,44 @@ export {
 // eval runner of `@wyw-in-js/transform` and by the Babel preset. Not for use
 // outside wyw-in-js.
 export { isBuiltinSpecifier } from './eval/builtins';
+export { DEFAULT_EVAL_OPTIONS } from './eval/evalOptions';
 export { decodeGlobals, encodeGlobals } from './eval/globals';
+export {
+  findImportOverride,
+  getImportOverride,
+  getNativeFallbackPolicy,
+  resolveMockSpecifier,
+  toCanonicalFileKey,
+  toImportKey,
+} from './eval/importOverrides';
+export type {
+  ImportKey,
+  ImportKeyKind,
+  ImportOverrideMatch,
+} from './eval/importOverrides';
 export type { EncodedGlobal } from './eval/globals';
 export { EVAL_LOAD_CACHE_SIZE, EVAL_RESOLVE_CACHE_SIZE } from './eval/limits';
 export { LruCache } from './eval/lru';
+export {
+  createNativeResolver,
+  expandNativeResolverConditions,
+  resolveFromImporter,
+} from './eval/nativeResolver';
+export type {
+  CreateNativeResolverFactory,
+  ImporterResolveConditions,
+  ImporterResolveOptions,
+  ImporterResolvers,
+  NativeResolver,
+  NativeResolverFactory,
+  NativeResolverOptions,
+  NativeResolverParams,
+} from './eval/nativeResolver';
+export { normalizeResolvedId } from './eval/normalizeResolvedId';
+export type {
+  NormalizeContext,
+  NormalizeRequest,
+} from './eval/normalizeResolvedId';
 export { deserializeError, serializeError } from './eval/serializeError';
 export type { SerializedError } from './eval/serializeError';
 export {

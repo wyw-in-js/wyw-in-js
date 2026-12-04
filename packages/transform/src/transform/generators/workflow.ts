@@ -1,5 +1,6 @@
 import { AbortError, isAborted } from '../actions/AbortError';
 import { EntrypointEvictedError } from '../actions/EntrypointEvictedError';
+import type { PrevalPayload } from '../prevalPayload';
 import type { IWorkflowAction, SyncScenarioForAction } from '../types';
 import { collectTransformDiagnostics } from '../../utils/TransformDiagnostics';
 import { toTransformResultMetadata } from '../../utils/TransformMetadata';
@@ -11,12 +12,16 @@ const isLoadedEntrypointWithoutArtifacts = (
   entrypoint.initialCode !== undefined &&
   entrypoint.only.includes('__wywPreval');
 
+// One pair per source: the entrypoint's own resolution, else the one that
+// evaluation found for a runtime fallback of the root.
 const collectDependencyResolutions = (
   entrypoint: IWorkflowAction['entrypoint'],
-  dependencies: readonly string[]
+  { dependencies, dependencyResolutions = [] }: PrevalPayload
 ) =>
   dependencies.flatMap((source) => {
-    const resolved = entrypoint.dependencies.get(source)?.resolved;
+    const resolved =
+      entrypoint.dependencies.get(source)?.resolved ??
+      dependencyResolutions.find((pair) => pair.source === source)?.resolved;
     return resolved ? [{ resolved, source }] : [];
   });
 
@@ -170,7 +175,7 @@ export function* workflow(
     const { dependencies } = prevalPayload;
     const dependencyResolutions = collectDependencyResolutions(
       entrypoint,
-      dependencies
+      prevalPayload
     );
 
     // *** 3rd stage ***

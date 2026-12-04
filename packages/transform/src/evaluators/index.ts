@@ -7,9 +7,11 @@ import { invariant } from 'ts-invariant';
 import type { Entrypoint } from '../transform/Entrypoint';
 import type { IEvaluatedEntrypoint } from '../transform/EvaluatedEntrypoint';
 import type { Services } from '../transform/types';
+import type { DependencyResolution } from '../types';
 
 export interface IEvaluateResult {
   dependencies: string[];
+  dependencyResolutions?: DependencyResolution[];
   publication: Entrypoint | IEvaluatedEntrypoint | undefined;
   values: Map<string, unknown> | null;
 }
@@ -33,6 +35,7 @@ export default async function evaluate(
   return {
     values: result.values,
     dependencies: result.dependencies,
+    dependencyResolutions: result.dependencyResolutions,
     publication,
   };
 }

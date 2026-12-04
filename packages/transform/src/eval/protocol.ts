@@ -28,6 +28,8 @@ export type EvalRunnerInitPayload = {
     extensions?: string[];
     /** Absent when no conditionNames are configured: Node defaults apply. */
     conditions?: EvalRunnerConditions;
+    /** `oxcOptions.resolver`, which resolution with conditions uses. */
+    resolver?: Record<string, unknown>;
   };
   features: FeatureFlags<'happyDOM'>;
   debugEvalFiles?: boolean;
@@ -41,12 +43,30 @@ export type EvalRequest = {
   id: string;
 };
 
+/**
+ * One runtime dependency of evaluated code of `importer` (the module id as
+ * LOAD named it). A `'fallback'` loaded `specifier` outside the resolve policy
+ * of the broker; `resolved` is the file it loaded (the mock target for a
+ * mock), or `null` when only a bare id is known. A `'dynamic-import'` is a
+ * dynamic import that the code executed; its `resolved` is always `null`.
+ */
+export type RuntimeDependency = {
+  kind: 'fallback' | 'dynamic-import';
+  importer: string;
+  resolved: string | null;
+  specifier: string;
+};
+
 export type EvalResultPayload = {
   values: Record<string, SerializedValue> | null;
   modules?: Record<string, Record<string, SerializedValue>>;
   debugEvalFiles?: Record<string, DebugEvalFileValues>;
   /** Ids the runner dropped from its caches during this evaluation. */
   evictedIds?: string[];
+  /** The runtime records of the variants in the linked graph of the root. */
+  runtimeDependencies?: RuntimeDependency[];
+  /** Module ids of that graph with a runtime fallback at or below them. */
+  runtimeFallbackModules?: string[];
 };
 
 export type DebugEvalFileValue =
@@ -197,6 +217,21 @@ const RUNNER_MESSAGE_TYPES = new Set([
 const isStringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === 'string');
 
+const isRuntimeDependency = (value: unknown): value is RuntimeDependency =>
+  isPlainObject(value) &&
+  (value.kind === 'fallback' || value.kind === 'dynamic-import') &&
+  typeof value.importer === 'string' &&
+  typeof value.specifier === 'string' &&
+  (value.resolved === null || typeof value.resolved === 'string');
+
+const isValidEvalResult = (payload: Record<string, unknown>) =>
+  (payload.evictedIds === undefined || isStringArray(payload.evictedIds)) &&
+  (payload.runtimeFallbackModules === undefined ||
+    isStringArray(payload.runtimeFallbackModules)) &&
+  (payload.runtimeDependencies === undefined ||
+    (Array.isArray(payload.runtimeDependencies) &&
+      payload.runtimeDependencies.every(isRuntimeDependency)));
+
 /**
  * Parses one line that the runner wrote to stdout and checks the envelope of
  * the message: its type, its id and its payload. Returns `null` for a line
@@ -229,11 +264,7 @@ export const parseRunnerMessage = (
     return null;
   }
 
-  if (
-    type === 'EVAL_RESULT' &&
-    payload.evictedIds !== undefined &&
-    !isStringArray(payload.evictedIds)
-  ) {
+  if (type === 'EVAL_RESULT' && !isValidEvalResult(payload)) {
     return null;
   }
 
