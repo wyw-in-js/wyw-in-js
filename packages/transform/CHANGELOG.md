@@ -1,5 +1,54 @@
 # @wyw-in-js/transform
 
+## 2.8.0
+
+### Minor Changes
+
+- 24c1e13: The `onWarning` callback of the experimental host session now gets the context of the call a warning belongs to as its second argument. The warnings of a call that rejects are no longer lost: they reach `onWarning` in order, with the context of that call, before the call rejects with its error. A warning that arrives after its call has settled gets the context of the newest call in flight or of the last settled one.
+
+  An exception thrown by `onWarning` is ignored, so a rejected call keeps its own error and its later warnings still reach `onWarning`.
+
+- 26882ae: Add an experimental host session API for bundler integrations: `createHostSession`, `createHostEngine`, `HostSessionClosedError` and their types. An integration opens one session per compiler or plugin instance. The session loads and normalizes the options once and keeps one evaluation cache key, one cache and one eval runner for all of its calls, so integrations no longer pass stable keys with each call. Each call returns a normalized output: code, CSS, resolved dependencies and warnings. `invalidate(files)` picks up edits of the config file and of `wyw-in-js.tags` in a `package.json` without a restart, and `close()` disposes the eval runner. `createHostEngine({ workers })` runs sessions in the worker pool, and keeps a session on the calling thread when a worker cannot take what it needs (functions in the options, a loader, an event emitter). The API is marked `@experimental`: it is meant for wyw-in-js integrations and may change in a minor release.
+
+  The `asyncResolveKey` and `evalBrokerScope` options of `transform()` are now marked `@deprecated` in favour of the host session. They keep working and print no warning.
+
+### Patch Changes
+
+- bf7c6c2: The second argument of `TransformCacheCollection.checkFreshness` is now optional. Without it the cache checks the file of the request id without its `?query` and `#hash`; a path passed as the second argument is still the one that is checked.
+- 206cc3a: `TransformCacheCollection.invalidateForFile(id)` now also evicts the cached entries of every `?query` and `#hash` variant of the same file. Each variant still has its own `consumeInvalidation` cursor.
+- 155346f: The cache key salt now includes `tagResolver`, `babelOptions` and `rules`: changing one of them between `transform()` calls on a shared cache resets the cache, as other option changes already do. Functions in these options are compared by their source text, so equal options created anew give the same key.
+- 6332a23: The eval runner now resolves, normalizes and applies `importOverrides` with the same code as the prepare stage and the eval broker, instead of keeping its own copy. That code is exported from `@wyw-in-js/shared` for wyw-in-js packages only and is not a public API. What changes for builds:
+
+  - When several `importOverrides` patterns match an import reached by evaluated code, the most specific pattern wins, as documented, instead of the longest one.
+  - A `mock` is resolved from the importing file first, so the `imports` field (`#name`) and the self-reference of the importer's package now work in the prepare stage and for imports in evaluation; then it is resolved from the files that imported it, with extensions and `index` files tried, which a `require()` in evaluated code did not do before. When export conditions are configured (`conditionNames` or `oxcOptions.resolver.conditionNames`), a user mock is resolved with them; a mock that names the import itself, such as the default `react` mocks of `@wyw-in-js/nextjs`, keeps Node's conditions. The CSS changes when a mock resolves to a different module than before.
+  - A `require()` of a package import (`#name`) in evaluated code is resolved instead of failing with `Cannot find module ''`.
+  - With export conditions configured, a `require()` in evaluated code is resolved by the same resolver as imports, with its `tsconfig` handling and its order of extensions, so it can load another file than before; a subpath of a conditional `exports` pattern with an explicit extension that does not exist is now found the way imports find it.
+  - When a bundler or custom resolver returns an id without an extension that does not exist on disk, the original specifier of an import is resolved again with the conditions of an import, so a package with conditional `exports` can give another file.
+  - A module with a runtime fallback (a module that evaluation loads with Node instead of the resolver of the build) in it or below it is evaluated again instead of being served from the exports cached by an earlier evaluation, as long as that cache lives. Its side effects run again.
+  - `dependencies` and `dependencyResolutions` of the result change: runtime fallbacks of the root are no longer lost after the first rebuild or with `unknown: 'allow'`; the file a fallback of the root loaded (the mock target for a mock) is added to `dependencyResolutions` when the specifier has no resolution yet, and to `dependencies` by path, outside `node_modules`, when the bundler resolved the specifier to another file; runtime fallbacks of other evaluated modules are added by path; and a dynamic import that the root executed stays in `dependencies` after a rebuild.
+
+  Snapshots that print the `dependencies` of a result, such as the Linaria testkit snapshots, can change.
+
+- f998875: The eval broker, the eval runner and the Babel preset now share one codec for the values, errors and `eval.globals` that cross the eval protocol, instead of keeping a copy each. An error thrown while a module is evaluated now reaches the build with its original `name` and its whole chain of `cause` errors, where it used to lose its name and the causes created by the evaluated code; the same holds for error values exported by evaluated modules. The Babel preset reports an invalid `eval.globals` value with the same messages as `@wyw-in-js/transform`. The codec is exported from `@wyw-in-js/shared` for wyw-in-js packages only and is not a public API.
+- 6b86a7e: Update `happy-dom` to `^21.0.4`, which fixes GHSA-c8p4-j97h-3vg8 and GHSA-834v-8h66-3h79. With `happy-dom` 21, code evaluated at build time no longer loads external stylesheets or iframe pages: `<link rel="stylesheet">` and `<iframe>` elements it creates fire an `error` event instead of sending a request.
+- fc7ba89: Stop keeping every earlier version of an edited module in memory. A dev server that edits a file imported by styled modules used to grow by the size of its code and syntax tree on every edit, with or without a shared `TransformCacheCollection`, until the process ran out of memory. The parse cache now keeps at most 16 versions of each file, the static resolution caches of a cache collection keep one version per file, and `invalidateForFile` also clears the static resolution entries of that file.
+- f02fdc9: The eval runner starts faster: it no longer loads `debug` and `find-up` at startup. Functions passed in `eval.globals` or returned by `overrideContext` are restored in the eval runner with access to the Node.js modules `fs`, `path`, `vm`, `NativeModule`, `createRequire`, `pathToFileURL`, `Console` and `Writable`, and no longer see the runner's internal variables. A line on the runner's stdout that is valid JSON but not a protocol message is now reported as a warning and skipped.
+- 56b9d83: Bind local names by the scopes of JavaScript and TypeScript when removing browser code before evaluation and when folding `require` specifiers. A catch parameter, a `for` head, a `switch` case, a class `static` block, a `var` hoisted out of a block, an enum and its members, a namespace and `import x = require()` now declare names where the language declares them. A local named `window` or `document` in one of these places is evaluated as the local value instead of being replaced, and it no longer hides a read of the global elsewhere in the file. A function declared in a block is bound in that block only, as in an ES module, so `require(p)` next to it folds an outer constant `p`.
+
+  TypeScript enum bodies, namespace bodies and `export =` are runtime code now. A browser global read there is replaced with `undefined`, the shaker keeps the declarations they refer to, and a template inside a namespace reads the bindings of the namespace.
+
+  A build that read a browser global at build time only because a local declaration leaked out of its scope now fails: for example, `for (const window of items) {}` used to hide a later top-level `window.innerWidth`, which is now replaced with `undefined` like any other read of the global.
+
+- 56d61c7: Resolve values re-exported through `export *` statically. A name that exactly one star source exports explicitly no longer needs the build-time evaluator, and `eval.strategy: 'static'` no longer fails on it. A name that two star sources provide, `default`, and a name behind a star source that cannot be read statically (unresolved, ignored, or a CommonJS module) still go to the evaluator, as before. For such a value, `result.dependencies` lists the absolute path of every file of the chain and of every star source that was checked, so an edit of a neighbouring star source invalidates it.
+
+  A static resolution that failed is retried after an edit of a star source it checked or of a file of its export chain that could not be resolved, instead of being reused until the process restarts.
+
+  An import from a barrel whose `export *` chain reaches an ignored module deeper than the first level no longer fails the build with `… is ignored, its exports cannot be collected`; the import stays on its original path.
+
+- Updated dependencies
+  - @wyw-in-js/processor-utils@2.8.0
+  - @wyw-in-js/shared@2.8.0
+
 ## 2.7.2
 
 ### Patch Changes

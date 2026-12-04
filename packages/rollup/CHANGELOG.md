@@ -1,5 +1,18 @@
 # @wyw-in-js/rollup
 
+## 2.8.0
+
+### Minor Changes
+
+- Bump versions
+
+### Patch Changes
+
+- 148b4a2: The Rollup plugin now transforms files through the host session of `@wyw-in-js/transform`, one session per Rollup build graph, instead of calling `transform()` with a cache and resolver keys of its own. The output code, the CSS modules and the watched files stay the same. Processor diagnostics and the warnings of the transform, those of a failed transform included, go through `this.warn`, so `--failAfterWarnings` and an `onwarn` handler that throws see them and can fail the build.
+- Updated dependencies
+  - @wyw-in-js/shared@2.8.0
+  - @wyw-in-js/transform@2.8.0
+
 ## 2.7.2
 
 ### Patch Changes
