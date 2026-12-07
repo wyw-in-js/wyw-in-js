@@ -1,4 +1,6 @@
-const transformMock = jest.fn();
+import { createFakeHostSessions, withCss } from './transformMock';
+
+const fake = createFakeHostSessions();
 
 const loadWywInJS = () => import('../index?preserve-css-paths-test');
 
@@ -23,20 +25,12 @@ jest.mock('@wyw-in-js/shared', () => ({
 jest.mock('vite', () => require('./viteMock').createViteMock());
 
 jest.mock('@wyw-in-js/transform', () =>
-  require('./transformMock').createTransformMock({
-    transform: (...args: unknown[]) => transformMock(...args),
-  })
+  require('./transformMock').createTransformMock(fake)
 );
 
 describe('vite preserveCssPaths', () => {
   beforeEach(() => {
-    transformMock.mockReset();
-    transformMock.mockResolvedValue({
-      code: 'export {}',
-      sourceMap: null,
-      cssText: undefined,
-      dependencies: [],
-    });
+    fake.reset();
   });
 
   it('rewrites wyw css assets to preserve directories', async () => {
@@ -192,15 +186,12 @@ describe('vite preserveCssPaths', () => {
       },
     } as any);
 
-    transformMock.mockResolvedValueOnce({
-      code: 'export const root = "root";',
-      sourceMap: null,
-      cssText: '.root { color: red; }',
-      dependencies: [],
-    });
+    fake.answerOnce(() =>
+      withCss('export const root = "root";', '.root { color: red; }')
+    );
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'export const root = "root";',
       '/project/src/index.ts'
     );
@@ -253,15 +244,12 @@ describe('vite preserveCssPaths', () => {
       },
     } as any);
 
-    transformMock.mockResolvedValueOnce({
-      code: 'export const root = "root";',
-      sourceMap: null,
-      cssText: '.root { color: red; }',
-      dependencies: [],
-    });
+    fake.answerOnce(() =>
+      withCss('export const root = "root";', '.root { color: red; }')
+    );
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'export const root = "root";',
       '/project/src/index.ts'
     );
@@ -312,15 +300,12 @@ describe('vite preserveCssPaths', () => {
       },
     } as any);
 
-    transformMock.mockResolvedValueOnce({
-      code: 'export const root = "root";',
-      sourceMap: null,
-      cssText: '.root { color: red; }',
-      dependencies: [],
-    });
+    fake.answerOnce(() =>
+      withCss('export const root = "root";', '.root { color: red; }')
+    );
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'export const root = "root";',
       '/project/src/index.ts'
     );
@@ -374,15 +359,12 @@ describe('vite preserveCssPaths', () => {
       },
     } as any);
 
-    transformMock.mockResolvedValueOnce({
-      code: 'export const button = "button";',
-      sourceMap: null,
-      cssText: '.button { color: blue; }',
-      dependencies: [],
-    });
+    fake.answerOnce(() =>
+      withCss('export const button = "button";', '.button { color: blue; }')
+    );
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'export const button = "button";',
       '/project/src/nested/button.ts'
     );
@@ -436,15 +418,12 @@ describe('vite preserveCssPaths', () => {
       },
     } as any);
 
-    transformMock.mockResolvedValueOnce({
-      code: 'export const plain = "plain";',
-      sourceMap: null,
-      cssText: '.plain { color: inherit; }',
-      dependencies: [],
-    });
+    fake.answerOnce(() =>
+      withCss('export const plain = "plain";', '.plain { color: inherit; }')
+    );
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'export const plain = "plain";',
       '/project/src/plain.ts'
     );
@@ -492,15 +471,12 @@ describe('vite preserveCssPaths', () => {
       },
     } as any);
 
-    transformMock.mockResolvedValueOnce({
-      code: 'exports.root = "root";',
-      sourceMap: null,
-      cssText: '.root { color: red; }',
-      dependencies: [],
-    });
+    fake.answerOnce(() =>
+      withCss('exports.root = "root";', '.root { color: red; }')
+    );
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'exports.root = "root";',
       '/project/src/index.ts'
     );
@@ -553,15 +529,12 @@ describe('vite preserveCssPaths', () => {
       },
     } as any);
 
-    transformMock.mockResolvedValueOnce({
-      code: 'exports.root = "root";',
-      sourceMap: null,
-      cssText: '.root { color: red; }',
-      dependencies: [],
-    });
+    fake.answerOnce(() =>
+      withCss('exports.root = "root";', '.root { color: red; }')
+    );
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'exports.root = "root";',
       '/project/src/index.ts'
     );
@@ -615,15 +588,12 @@ describe('vite preserveCssPaths', () => {
       },
     } as any);
 
-    transformMock.mockResolvedValueOnce({
-      code: 'exports.button = "button";',
-      sourceMap: null,
-      cssText: '.button { color: blue; }',
-      dependencies: [],
-    });
+    fake.answerOnce(() =>
+      withCss('exports.button = "button";', '.button { color: blue; }')
+    );
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'exports.button = "button";',
       '/project/src/nested/button.ts'
     );
@@ -677,15 +647,12 @@ describe('vite preserveCssPaths', () => {
       },
     } as any);
 
-    transformMock.mockResolvedValueOnce({
-      code: 'exports.plain = "plain";',
-      sourceMap: null,
-      cssText: '.plain { color: inherit; }',
-      dependencies: [],
-    });
+    fake.answerOnce(() =>
+      withCss('exports.plain = "plain";', '.plain { color: inherit; }')
+    );
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'exports.plain = "plain";',
       '/project/src/plain.ts'
     );

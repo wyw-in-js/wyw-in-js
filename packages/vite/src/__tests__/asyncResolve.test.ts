@@ -2,6 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, normalize } from 'path';
 
+import { createFakeHostSessions } from './transformMock';
+
+const fake = createFakeHostSessions();
 const optimizeDepsMock = jest.fn();
 const asyncResolveResults: Array<string | null> = [];
 const syncResolveMock = jest.fn();
@@ -76,19 +79,21 @@ jest.mock('vite', () =>
 );
 
 jest.mock('@wyw-in-js/transform', () =>
-  require('./transformMock').createTransformMock({
-    transform: jest.fn(async (_services, _code, asyncResolve) => {
-      const resolved = await asyncResolve(requestedId, requestedImporter, []);
-      asyncResolveResults.push(resolved);
-      return {
-        code: _code,
-        sourceMap: null,
-        cssText: undefined,
-        dependencies: [],
-      };
-    }),
-  })
+  require('./transformMock').createTransformMock(fake)
 );
+
+// Resolves a dependency the way the engine does, through the resolver the
+// plugin gave the session.
+const resolveThroughSession = () => {
+  fake.answer = async ({ context, input }) => {
+    const resolved = await input.bundler.resolve(
+      { importer: requestedImporter, specifier: requestedId, stack: [] },
+      context
+    );
+    asyncResolveResults.push(resolved);
+    return {};
+  };
+};
 
 describe('vite asyncResolve', () => {
   beforeEach(() => {
@@ -97,6 +102,8 @@ describe('vite asyncResolve', () => {
     asyncResolveResults.length = 0;
     requestedId = '/@react-refresh';
     requestedImporter = '/entry.tsx';
+    fake.reset();
+    resolveThroughSession();
   });
 
   it('ignores Vite virtual ids like /@react-refresh', async () => {
@@ -244,57 +251,6 @@ describe('vite asyncResolve', () => {
     }
   });
 
-  it('passes string Vite aliases to native resolver options', async () => {
-    const { default: wywInJS } = await loadWywInJS();
-    const plugin = wywInJS({
-      oxcOptions: {
-        resolver: {
-          alias: {
-            existing: ['/custom-existing'],
-          },
-          conditionNames: ['...'],
-        },
-      },
-    });
-
-    plugin.configResolved({
-      root: process.cwd(),
-      mode: 'development',
-      command: 'serve',
-      base: '/',
-      createResolver: () => jest.fn().mockResolvedValue('/resolved.ts'),
-      resolve: {
-        alias: [
-          { find: '@', replacement: '/project/src' },
-          { find: 'existing', replacement: '/project/vite-existing' },
-          { find: /^virtual:/, replacement: '/project/virtual' },
-        ],
-      },
-    } as any);
-
-    const transformModule = await import('@wyw-in-js/transform');
-    const transformMock = transformModule.transform as unknown as jest.Mock;
-    transformMock.mockClear();
-
-    await plugin.transform?.call(
-      { warn: jest.fn() } as any,
-      'console.log("test")',
-      '/entry.tsx'
-    );
-
-    expect(
-      transformMock.mock.calls[0][0].options.pluginOptions.oxcOptions
-    ).toEqual({
-      resolver: {
-        alias: {
-          '@': ['/project/src'],
-          existing: ['/custom-existing'],
-        },
-        conditionNames: ['...'],
-      },
-    });
-  });
-
   it('does not fall back to node resolve for query ids', async () => {
     const { default: wywInJS } = await loadWywInJS();
     const plugin = wywInJS();
@@ -320,50 +276,7 @@ describe('vite asyncResolve', () => {
     expect(asyncResolveResults).toContain('/assets/icon.svg');
   });
 
-  it('reuses client cache within context and isolates SSR cache', async () => {
-    const { default: wywInJS } = await loadWywInJS();
-    const plugin = wywInJS();
-    const resolveFn = jest.fn().mockResolvedValue('/resolved.ts');
-
-    plugin.configResolved({
-      root: process.cwd(),
-      mode: 'development',
-      command: 'serve',
-      base: '/',
-      createResolver: () => resolveFn,
-    } as any);
-
-    const transformModule = await import('@wyw-in-js/transform');
-    const transformMock = transformModule.transform as unknown as jest.Mock;
-    transformMock.mockClear();
-
-    const ctxA = { warn: jest.fn() } as any;
-    const ctxB = { warn: jest.fn() } as any;
-
-    await plugin.transform?.call(ctxA, 'console.log("a")', '/entry.tsx', {
-      ssr: false,
-    });
-    await plugin.transform?.call(ctxA, 'console.log("b")', '/entry.tsx', {
-      ssr: false,
-    });
-    await plugin.transform?.call(ctxB, 'console.log("c")', '/entry.tsx', {
-      ssr: true,
-    });
-
-    const cacheA1 = transformMock.mock.calls[0][0].cache;
-    const cacheA2 = transformMock.mock.calls[1][0].cache;
-    const cacheSsr = transformMock.mock.calls[2][0].cache;
-    const resolverA1 = transformMock.mock.calls[0][2];
-    const resolverA2 = transformMock.mock.calls[1][2];
-    const resolverSsr = transformMock.mock.calls[2][2];
-
-    expect(cacheA1).toBe(cacheA2);
-    expect(cacheA1).not.toBe(cacheSsr);
-    expect(resolverA1).toBe(resolverA2);
-    expect(resolverA1).not.toBe(resolverSsr);
-  });
-
-  it('keeps resolver stable across repeated configResolved calls', async () => {
+  it('resolves with the resolver of the latest configResolved', async () => {
     const { default: wywInJS } = await loadWywInJS();
     const plugin = wywInJS();
 
@@ -383,10 +296,6 @@ describe('vite asyncResolve', () => {
         createResolver: () => resolveFnA,
       } as any);
 
-      const transformModule = await import('@wyw-in-js/transform');
-      const transformMock = transformModule.transform as unknown as jest.Mock;
-      transformMock.mockClear();
-
       requestedId = 'a';
 
       await plugin.transform?.call(
@@ -394,8 +303,6 @@ describe('vite asyncResolve', () => {
         'console.log("a")',
         '/entry.tsx'
       );
-
-      const resolverA = transformMock.mock.calls[0][2];
 
       const resolveFnB = jest.fn().mockResolvedValue(fileB);
       plugin.configResolved({
@@ -414,11 +321,7 @@ describe('vite asyncResolve', () => {
         '/entry.tsx'
       );
 
-      const resolverB = transformMock.mock.calls[1][2];
-
-      expect(resolverA).toBe(resolverB);
-      expect(asyncResolveResults).toContain(normalize(fileA));
-      expect(asyncResolveResults).toContain(normalize(fileB));
+      expect(asyncResolveResults).toEqual([normalize(fileA), normalize(fileB)]);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

@@ -1,18 +1,18 @@
-const transformMock = jest.fn();
+import { createFakeHostSessions, withCss } from './transformMock';
+
+const fake = createFakeHostSessions();
 
 const loadWywInJS = () => import('../index?ssr-dev-css-test');
 
 jest.mock('vite', () => require('./viteMock').createViteMock());
 
 jest.mock('@wyw-in-js/transform', () =>
-  require('./transformMock').createTransformMock({
-    transform: (...args: unknown[]) => transformMock(...args),
-  })
+  require('./transformMock').createTransformMock(fake)
 );
 
 describe('vite SSR dev CSS', () => {
   beforeEach(() => {
-    transformMock.mockReset();
+    fake.reset();
   });
 
   it('injects a stylesheet link when ssrDevCss is enabled (serve)', async () => {
@@ -77,30 +77,16 @@ describe('vite SSR dev CSS', () => {
       },
     } as any);
 
-    transformMock
-      .mockResolvedValueOnce({
-        code: 'export const x = 1;',
-        sourceMap: null,
-        cssText: '.b{color:red;}',
-        cssSourceMapText: null,
-        dependencies: [],
-      })
-      .mockResolvedValueOnce({
-        code: 'export const y = 2;',
-        sourceMap: null,
-        cssText: '.a{color:blue;}',
-        cssSourceMapText: null,
-        dependencies: [],
-      });
+    fake.answerOnce(() => withCss('export const x = 1;', '.b{color:red;}'));
+    fake.answerOnce(() => withCss('export const y = 2;', '.a{color:blue;}'));
 
-    const resolve = jest.fn();
     await plugin.transform?.call(
-      { resolve, warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'console.log("b")',
       '/root/src/b.tsx'
     );
     await plugin.transform?.call(
-      { resolve, warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'console.log("a")',
       '/root/src/a.tsx'
     );

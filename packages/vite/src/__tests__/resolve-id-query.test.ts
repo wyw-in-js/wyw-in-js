@@ -1,11 +1,11 @@
-const transformMock = jest.fn();
+import { createFakeHostSessions, withCss } from './transformMock';
+
+const fake = createFakeHostSessions();
 
 const loadWywInJS = () => import('../index?resolve-id-query-test');
 
 jest.mock('@wyw-in-js/transform', () =>
-  require('./transformMock').createTransformMock({
-    transform: (...args: unknown[]) => transformMock(...args),
-  })
+  require('./transformMock').createTransformMock(fake)
 );
 
 const cssFilename = '/project/src/main.wyw-in-js.css';
@@ -14,7 +14,8 @@ const cssText = '.foo{color:red;}';
 
 /** A dev-server plugin that has generated cssText for /project/src/main.js. */
 const createPlugin = async () => {
-  transformMock.mockResolvedValue({ code: 'export {}', cssText });
+  fake.reset();
+  fake.answer = () => withCss('export {}', cssText);
 
   const { default: wywInJS } = await loadWywInJS();
   const plugin = wywInJS();
@@ -25,7 +26,11 @@ const createPlugin = async () => {
     createResolver: () => jest.fn().mockResolvedValue(undefined),
   } as any);
 
-  await plugin.transform?.call({} as any, 'export {}', '/project/src/main.js');
+  await plugin.transform?.call(
+    { warn: jest.fn() } as any,
+    'export {}',
+    '/project/src/main.js'
+  );
 
   return {
     load: (id: string) => plugin.load?.call({} as any, id),

@@ -1,18 +1,15 @@
 import path from 'path';
 
-const transformMock = jest.fn();
+import { createFakeHostSessions, withCss } from './transformMock';
+
+const fake = createFakeHostSessions();
 
 const loadWywInJS = () => import('../index?watch-files-test');
 
 jest.mock('vite', () => require('./viteMock').createViteMock());
 
 jest.mock('@wyw-in-js/transform', () =>
-  require('./transformMock').createTransformMock({
-    TransformCacheCollection: class TransformCacheCollection {
-      invalidateForFile = jest.fn();
-    },
-    transform: (...args: unknown[]) => transformMock(...args),
-  })
+  require('./transformMock').createTransformMock(fake)
 );
 
 const root = process.cwd();
@@ -21,39 +18,19 @@ const themeFile = path.join(root, 'src', 'theme.ts');
 const paletteFile = path.join(root, 'src', 'palette.ts');
 const runtimeFile = path.join(root, 'src', 'runtime.ts');
 
-const transformResult = {
-  code: 'export const x = 1;',
-  cssText: '.a{color:red;}',
-  dependencies: [
-    './theme',
-    'tokens',
-    './runtime',
-    './virtual',
-    paletteFile,
-    path.join(root, 'node_modules', 'lib', 'index.js'),
-  ],
-  dependencyResolutions: [
-    { source: './theme', resolved: themeFile },
-    {
-      source: 'tokens',
-      resolved: path.join(root, 'node_modules', 'tokens', 'index.js'),
-    },
-  ],
-  sourceMap: null,
-};
-
-const resolveIds: Record<string, string> = {
-  './theme': themeFile,
-  './runtime': `${runtimeFile}?v=1`,
-  './virtual': '\0virtual',
-  tokens: path.join(root, 'node_modules', 'tokens', 'index.js'),
-};
+// Resolved and without `?query`, as a session gives them.
+const dependencies = [
+  themeFile,
+  path.join(root, 'node_modules', 'tokens', 'index.js'),
+  runtimeFile,
+  '\0virtual',
+  paletteFile,
+  path.join(root, 'node_modules', 'lib', 'index.js'),
+  'relative/file.ts',
+];
 
 const createContext = () => ({
   addWatchFile: jest.fn(),
-  resolve: jest.fn(async (what: string) =>
-    resolveIds[what] ? { id: resolveIds[what] } : null
-  ),
   warn: jest.fn(),
 });
 
@@ -74,8 +51,9 @@ const createPlugin = async (command: 'build' | 'serve') => {
 
 describe('vite watch files', () => {
   beforeEach(() => {
-    transformMock.mockReset();
-    transformMock.mockResolvedValue(transformResult);
+    fake.reset();
+    fake.answer = () =>
+      withCss('export const x = 1;', '.a{color:red;}', { dependencies });
   });
 
   it('registers evaluated dependencies outside node_modules in build', async () => {
@@ -92,7 +70,11 @@ describe('vite watch files', () => {
   });
 
   it('registers dependencies of a transform without CSS in build', async () => {
-    transformMock.mockResolvedValue({ ...transformResult, cssText: '' });
+    fake.answer = () => ({
+      changed: true,
+      code: 'export const x = 1;',
+      dependencies,
+    });
     const plugin = await createPlugin('build');
     const ctx = createContext();
 
@@ -121,5 +103,29 @@ describe('vite watch files', () => {
     expect(
       (plugin.handleHotUpdate as any)({ file: themeFile, modules: [] })
     ).toEqual([entryModule]);
+  });
+
+  it('updates by HMR only the roots that produced CSS', async () => {
+    const plugin = await createPlugin('serve');
+    const modules: Record<string, object> = {
+      [entryId]: { file: entryId, id: entryId },
+    };
+    const plainId = path.join(root, 'src', 'plain.tsx');
+    modules[plainId] = { file: plainId, id: plainId };
+    plugin.configureServer?.({
+      moduleGraph: { getModuleById: (id: string) => modules[id] ?? null },
+    } as any);
+
+    await plugin.transform?.call(createContext() as any, 'code', entryId);
+    fake.answerOnce(() => ({
+      changed: true,
+      code: 'export const y = 1;',
+      dependencies: [themeFile],
+    }));
+    await plugin.transform?.call(createContext() as any, 'code', plainId);
+
+    expect(
+      (plugin.handleHotUpdate as any)({ file: themeFile, modules: [] })
+    ).toEqual([modules[entryId]]);
   });
 });

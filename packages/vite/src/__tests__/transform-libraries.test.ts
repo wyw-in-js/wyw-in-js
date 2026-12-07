@@ -1,4 +1,6 @@
-const transformMock = jest.fn();
+import { createFakeHostSessions, withCss } from './transformMock';
+
+const fake = createFakeHostSessions();
 const filterMock = jest.fn();
 
 const loadWywInJS = () => import('../index?transform-libraries-test');
@@ -28,23 +30,17 @@ jest.mock('vite', () =>
 );
 
 jest.mock('@wyw-in-js/transform', () =>
-  require('./transformMock').createTransformMock({
-    transform: (...args: unknown[]) => transformMock(...args),
-  })
+  require('./transformMock').createTransformMock(fake)
 );
+
+const transformed = withCss('export const x = 1;', '.x{color:red;}');
 
 describe('vite transformLibraries', () => {
   beforeEach(() => {
-    transformMock.mockReset();
+    fake.reset();
+    fake.answer = () => transformed;
     filterMock.mockReset();
     filterMock.mockReturnValue(() => true);
-
-    transformMock.mockResolvedValue({
-      code: 'export {}',
-      sourceMap: null,
-      cssText: undefined,
-      dependencies: [],
-    });
   });
 
   it('skips node_modules by default even when filter matches', async () => {
@@ -58,13 +54,13 @@ describe('vite transformLibraries', () => {
       createResolver: () => jest.fn().mockResolvedValue(undefined),
     } as any);
 
-    await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+    const result = await plugin.transform?.call(
+      { warn: jest.fn() } as any,
       'export {}',
       '/node_modules/test-lib/index.js'
     );
 
-    expect(transformMock).not.toHaveBeenCalled();
+    expect(result).toBeUndefined();
   });
 
   it('allows transforming node_modules when transformLibraries is true', async () => {
@@ -78,13 +74,16 @@ describe('vite transformLibraries', () => {
       createResolver: () => jest.fn().mockResolvedValue(undefined),
     } as any);
 
-    await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+    const result = await plugin.transform?.call(
+      { warn: jest.fn() } as any,
       'export {}',
       '/node_modules/test-lib/index.js'
     );
 
-    expect(transformMock).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      code: 'export const x = 1;\nimport "/node_modules/test-lib/index.wyw-in-js.css";\n',
+      map: null,
+    });
   });
 
   it('still respects include/exclude filter', async () => {
@@ -100,12 +99,37 @@ describe('vite transformLibraries', () => {
       createResolver: () => jest.fn().mockResolvedValue(undefined),
     } as any);
 
-    await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+    const result = await plugin.transform?.call(
+      { warn: jest.fn() } as any,
       'export {}',
       '/node_modules/test-lib/index.js'
     );
 
-    expect(transformMock).not.toHaveBeenCalled();
+    expect(result).toBeUndefined();
+  });
+
+  it('does not transform the CSS it generated', async () => {
+    const { default: wywInJS } = await loadWywInJS();
+    const plugin = wywInJS();
+    plugin.configResolved?.({
+      root: process.cwd(),
+      mode: 'development',
+      command: 'serve',
+      base: '/',
+      createResolver: () => jest.fn().mockResolvedValue(undefined),
+    } as any);
+
+    await plugin.transform?.call(
+      { warn: jest.fn() } as any,
+      'export {}',
+      '/project/src/button.js'
+    );
+    const result = await plugin.transform?.call(
+      { warn: jest.fn() } as any,
+      '.x{color:red;}',
+      '/project/src/button.wyw-in-js.css?direct'
+    );
+
+    expect(result).toBeUndefined();
   });
 });

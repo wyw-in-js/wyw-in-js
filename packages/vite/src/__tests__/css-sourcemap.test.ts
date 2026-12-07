@@ -7,16 +7,16 @@ import type { Rules } from '@wyw-in-js/shared';
 // eslint-disable-next-line import/no-relative-packages -- not part of the transform public API
 import { extractCssFromAst } from '../../../transform/src/transform/generators/extract';
 
-const transformMock = jest.fn();
+import { createFakeHostSessions, css as hostCss } from './transformMock';
+
+const fake = createFakeHostSessions();
 
 const loadWywInJS = () => import('../index?css-sourcemap-test');
 
 jest.mock('vite', () => require('./viteMock').createViteMock());
 
 jest.mock('@wyw-in-js/transform', () =>
-  require('./transformMock').createTransformMock({
-    transform: (...args: unknown[]) => transformMock(...args),
-  })
+  require('./transformMock').createTransformMock(fake)
 );
 
 const rules: Rules = {
@@ -82,7 +82,7 @@ const actualLines = (css: string) =>
 
 describe('vite CSS source map', () => {
   beforeEach(() => {
-    transformMock.mockReset();
+    fake.reset();
   });
 
   it('points every mapping at the line where its rule starts', async () => {
@@ -104,18 +104,20 @@ describe('vite CSS source map', () => {
       createResolver: () => jest.fn().mockResolvedValue(undefined),
     } as any);
 
-    transformMock.mockImplementation(async () => ({
-      code: 'export const x = 1;',
-      sourceMap: null,
-      dependencies: [],
-      ...extractCssFromAst(rules, '', {
+    fake.answer = () => {
+      const { cssSourceMapText, cssText } = extractCssFromAst(rules, '', {
         filename: entryId,
         keepComments: true,
-      }),
-    }));
+      });
+      return {
+        changed: true,
+        code: 'export const x = 1;',
+        css: hostCss(cssText, cssSourceMapText),
+      };
+    };
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'console.log("test")',
       entryId
     );

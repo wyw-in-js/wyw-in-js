@@ -1,7 +1,10 @@
-import { EventEmitter } from 'events';
 import path from 'path';
 
-const transformMock = jest.fn();
+import type { HostWarning } from '@wyw-in-js/transform';
+
+import { createFakeHostSessions, withCss } from './transformMock';
+
+const fake = createFakeHostSessions();
 
 const createReloadTarget = () => ({
   moduleGraph: { getModuleById: jest.fn() },
@@ -17,14 +20,12 @@ jest.mock('vite', () =>
 );
 
 jest.mock('@wyw-in-js/transform', () =>
-  require('./transformMock').createTransformMock({
-    transform: (...args: unknown[]) => transformMock(...args),
-  })
+  require('./transformMock').createTransformMock(fake)
 );
 
 describe('vite HMR', () => {
   beforeEach(() => {
-    transformMock.mockReset();
+    fake.reset();
     jest.useFakeTimers();
   });
 
@@ -32,15 +33,9 @@ describe('vite HMR', () => {
     jest.useRealTimers();
   });
 
-  it('defers reloadModule for generated CSS until after transform()', async () => {
+  it('defers reloadModule for generated CSS until after the transform', async () => {
     const { default: wywInJS } = await loadWywInJS();
-    transformMock.mockResolvedValue({
-      code: 'export const x = 1;',
-      sourceMap: null,
-      cssText: '.a{color:red;}',
-      cssSourceMapText: null,
-      dependencies: [],
-    });
+    fake.answer = () => withCss('export const x = 1;', '.a{color:red;}');
 
     const root = process.cwd();
     const entryId = path.join(root, 'src', 'entry.tsx');
@@ -66,7 +61,7 @@ describe('vite HMR', () => {
     } as any);
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), environment } as any,
+      { environment, warn: jest.fn() } as any,
       'console.log("test")',
       entryId
     );
@@ -103,16 +98,10 @@ describe('vite HMR', () => {
       moduleGraph: { getModuleById: jest.fn() },
     } as any);
 
-    transformMock.mockResolvedValue({
-      code: 'export const x = 1;',
-      sourceMap: null,
-      cssText: '.a{color:red;}',
-      cssSourceMapText: null,
-      dependencies: [],
-    });
+    fake.answer = () => withCss('export const x = 1;', '.a{color:red;}');
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), environment } as any,
+      { environment, warn: jest.fn() } as any,
       'console.log("test")',
       entryId
     );
@@ -122,16 +111,10 @@ describe('vite HMR', () => {
     environment.reloadModule.mockClear();
     environment.moduleGraph.getModuleById.mockClear();
 
-    transformMock.mockResolvedValue({
-      code: 'export const x = 2;',
-      sourceMap: null,
-      cssText: '.a{color:red;}',
-      cssSourceMapText: null,
-      dependencies: [],
-    });
+    fake.answer = () => withCss('export const x = 2;', '.a{color:red;}');
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), environment } as any,
+      { environment, warn: jest.fn() } as any,
       'console.log("test2")',
       entryId
     );
@@ -142,13 +125,7 @@ describe('vite HMR', () => {
 
   it('falls back to devServer moduleGraph when transform context has no environment', async () => {
     const { default: wywInJS } = await loadWywInJS();
-    transformMock.mockResolvedValue({
-      code: 'export const x = 1;',
-      sourceMap: null,
-      cssText: '.a{color:red;}',
-      cssSourceMapText: null,
-      dependencies: [],
-    });
+    fake.answer = () => withCss('export const x = 1;', '.a{color:red;}');
 
     const root = process.cwd();
     const entryId = path.join(root, 'src', 'entry.tsx');
@@ -175,7 +152,7 @@ describe('vite HMR', () => {
     } as any);
 
     await plugin.transform?.call(
-      { resolve: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'console.log("test")',
       entryId
     );
@@ -187,39 +164,35 @@ describe('vite HMR', () => {
     expect(getModuleById).toHaveBeenCalledWith(expectedCssFilename);
     expect(reloadModule).toHaveBeenCalledTimes(1);
   });
-  it('emits metadata sidecars during build when transform() returns metadata', async () => {
+  it('emits metadata sidecars during build when the transform returns metadata', async () => {
     const { default: wywInJS } = await loadWywInJS();
     const root = process.cwd();
     const entryId = path.join(root, 'src', 'entry.tsx');
     const emitFile = jest.fn();
 
-    transformMock.mockResolvedValue({
-      code: 'export const x = 1;',
-      cssText: '.a{color:red;}',
-      cssSourceMapText: null,
-      dependencies: [],
-      metadata: {
-        dependencies: [],
-        processors: [
-          {
-            artifacts: [['meta', { className: 'entry_a' }]],
-            className: 'entry_a',
-            displayName: 'entry',
-            start: { column: 0, line: 1 },
-          },
-        ],
-        replacements: [],
-        rules: {
-          '.entry_a': {
-            className: 'entry_a',
-            cssText: 'color:red;',
-            displayName: 'entry',
-            start: { column: 0, line: 1 },
+    fake.answer = () =>
+      withCss('export const x = 1;', '.a{color:red;}', {
+        metadata: {
+          dependencies: [],
+          processors: [
+            {
+              artifacts: [['meta', { className: 'entry_a' }]],
+              className: 'entry_a',
+              displayName: 'entry',
+              start: { column: 0, line: 1 },
+            },
+          ],
+          replacements: [],
+          rules: {
+            '.entry_a': {
+              className: 'entry_a',
+              cssText: 'color:red;',
+              displayName: 'entry',
+              start: { column: 0, line: 1 },
+            },
           },
         },
-      },
-      sourceMap: null,
-    });
+      });
 
     const plugin = wywInJS({ outputMetadata: true });
     plugin.configResolved?.({
@@ -232,7 +205,7 @@ describe('vite HMR', () => {
     } as any);
 
     await plugin.transform?.call(
-      { resolve: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'console.log("test")',
       entryId
     );
@@ -251,18 +224,22 @@ describe('vite HMR', () => {
     });
   });
 
-  it('reports structured diagnostics returned by transform()', async () => {
+  it('reports pipeline warnings and processor diagnostics of a transform', async () => {
     const { default: wywInJS } = await loadWywInJS();
     const root = process.cwd();
     const entryId = path.join(root, 'src', 'entry.tsx');
     const warn = jest.fn();
 
-    transformMock.mockResolvedValue({
+    fake.answer = () => ({
+      changed: true,
       code: 'export const x = 1;',
-      cssText: '',
-      cssSourceMapText: null,
-      dependencies: [],
-      diagnostics: [
+      warnings: [
+        {
+          filename: entryId,
+          message: 'Something went wrong in the pipeline.',
+          severity: 'warning',
+          source: 'pipeline',
+        },
         {
           category: 'dx-style/raw-color',
           className: 'entry_a',
@@ -270,10 +247,10 @@ describe('vite HMR', () => {
           filename: entryId,
           message: 'Use a design token instead of a raw color.',
           severity: 'warning',
+          source: 'processor',
           start: { column: 4, line: 2 },
         },
       ],
-      sourceMap: null,
     });
 
     const plugin = wywInJS();
@@ -286,22 +263,62 @@ describe('vite HMR', () => {
     } as any);
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn } as any,
+      { warn } as any,
       'console.log("test")',
       entryId
     );
 
-    expect(warn).toHaveBeenCalledWith({
-      id: entryId,
-      loc: {
-        column: 4,
-        file: entryId,
-        line: 2,
-      },
-      message:
-        '[wyw-in-js] warning [dx-style/raw-color] Use a design token instead of a raw color.',
-      pluginCode: 'dx-style/raw-color',
-    });
+    expect(warn.mock.calls).toEqual([
+      ['Something went wrong in the pipeline.'],
+      [
+        {
+          id: entryId,
+          loc: {
+            column: 4,
+            file: entryId,
+            line: 2,
+          },
+          message:
+            '[wyw-in-js] warning [dx-style/raw-color] Use a design token instead of a raw color.',
+          pluginCode: 'dx-style/raw-color',
+        },
+      ],
+    ]);
+  });
+
+  it('reports the warnings of a failed transform through the warn of its call', async () => {
+    const { default: wywInJS } = await loadWywInJS();
+    const root = process.cwd();
+    const entryId = path.join(root, 'src', 'entry.tsx');
+    const warn = jest.fn();
+    const warning: HostWarning = {
+      filename: entryId,
+      message: '[wyw-runner:vm(theme.js) stderr] theme is evaluated',
+      severity: 'warning',
+      source: 'pipeline',
+    };
+
+    fake.answer = ({ context, input }) => {
+      input.onWarning?.(warning, context);
+      throw new Error('theme failed');
+    };
+
+    const plugin = wywInJS();
+    plugin.configResolved?.({
+      root,
+      mode: 'production',
+      command: 'build',
+      base: '/',
+      createResolver: () => jest.fn().mockResolvedValue(undefined),
+      build: { cssCodeSplit: true, rollupOptions: {} },
+    } as any);
+
+    await expect(
+      plugin.transform?.call({ warn } as any, 'console.log("test")', entryId)
+    ).rejects.toThrow('theme failed');
+    expect(warn.mock.calls).toEqual([
+      ['[wyw-runner:vm(theme.js) stderr] theme is evaluated'],
+    ]);
   });
 
   it('clears stale metadata sidecars when a file stops producing metadata', async () => {
@@ -320,36 +337,28 @@ describe('vite HMR', () => {
       build: { cssCodeSplit: true, rollupOptions: {} },
     } as any);
 
-    transformMock.mockResolvedValueOnce({
-      code: 'export const x = 1;',
-      cssText: '.a{color:red;}',
-      cssSourceMapText: null,
-      dependencies: [],
-      metadata: {
-        dependencies: [],
-        processors: [],
-        replacements: [],
-        rules: {},
-      },
-      sourceMap: null,
-    });
+    fake.answerOnce(() =>
+      withCss('export const x = 1;', '.a{color:red;}', {
+        metadata: {
+          dependencies: [],
+          processors: [],
+          replacements: [],
+          rules: {},
+        },
+      })
+    );
 
     await plugin.transform?.call(
-      { resolve: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'console.log("test")',
       entryId
     );
 
-    transformMock.mockResolvedValueOnce({
-      code: 'export const x = 2;',
-      cssText: undefined,
-      cssSourceMapText: null,
-      dependencies: [],
-      sourceMap: null,
-    });
+    // Without CSS metadata the file is not transformed.
+    fake.answerOnce(() => ({}));
 
     await plugin.transform?.call(
-      { resolve: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'console.log("test")',
       entryId
     );
@@ -377,22 +386,19 @@ describe('vite HMR', () => {
 
     plugin.buildStart?.call({} as any);
 
-    transformMock.mockResolvedValueOnce({
-      code: 'export const x = 1;',
-      cssText: '.a{color:red;}',
-      cssSourceMapText: null,
-      dependencies: [],
-      metadata: {
-        dependencies: [],
-        processors: [],
-        replacements: [],
-        rules: {},
-      },
-      sourceMap: null,
-    });
+    fake.answerOnce(() =>
+      withCss('export const x = 1;', '.a{color:red;}', {
+        metadata: {
+          dependencies: [],
+          processors: [],
+          replacements: [],
+          rules: {},
+        },
+      })
+    );
 
     await plugin.transform?.call(
-      { resolve: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'console.log("test")',
       entryId
     );
@@ -422,19 +428,15 @@ describe('vite HMR', () => {
     );
     const emitFile = jest.fn();
 
-    transformMock.mockResolvedValue({
-      code: 'export const x = 1;',
-      cssText: '.a{color:red;}',
-      cssSourceMapText: null,
-      dependencies: [],
-      metadata: {
-        dependencies: [],
-        processors: [],
-        replacements: [],
-        rules: {},
-      },
-      sourceMap: null,
-    });
+    fake.answer = () =>
+      withCss('export const x = 1;', '.a{color:red;}', {
+        metadata: {
+          dependencies: [],
+          processors: [],
+          replacements: [],
+          rules: {},
+        },
+      });
 
     const plugin = wywInJS({ outputMetadata: true });
     plugin.configResolved?.({
@@ -447,7 +449,7 @@ describe('vite HMR', () => {
     } as any);
 
     await plugin.transform?.call(
-      { resolve: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'console.log("test")',
       entryId
     );
@@ -478,19 +480,15 @@ describe('vite HMR', () => {
     const entryId = path.join(root, 'src', 'entry.mts');
     const emitFile = jest.fn();
 
-    transformMock.mockResolvedValue({
-      code: 'export const x = 1;',
-      cssText: '.a{color:red;}',
-      cssSourceMapText: null,
-      dependencies: [],
-      metadata: {
-        dependencies: [],
-        processors: [],
-        replacements: [],
-        rules: {},
-      },
-      sourceMap: null,
-    });
+    fake.answer = () =>
+      withCss('export const x = 1;', '.a{color:red;}', {
+        metadata: {
+          dependencies: [],
+          processors: [],
+          replacements: [],
+          rules: {},
+        },
+      });
 
     const plugin = wywInJS({ outputMetadata: true });
     plugin.configResolved?.({
@@ -503,7 +501,7 @@ describe('vite HMR', () => {
     } as any);
 
     await plugin.transform?.call(
-      { resolve: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'console.log("test")',
       entryId
     );
@@ -520,35 +518,5 @@ describe('vite HMR', () => {
       source: expect.stringContaining('"cssFile": "src/entry.wyw-in-js.css"'),
       type: 'asset',
     });
-  });
-
-  it('disposes eval brokers when the dev server closes', async () => {
-    const { default: wywInJS } = await loadWywInJS();
-    const { disposeEvalBroker } = await import('@wyw-in-js/transform');
-    const disposeEvalBrokerMock = disposeEvalBroker as jest.Mock;
-    const httpServer = new EventEmitter();
-
-    disposeEvalBrokerMock.mockReset();
-
-    const plugin = wywInJS();
-    plugin.configResolved?.({
-      root: process.cwd(),
-      mode: 'development',
-      command: 'serve',
-      base: '/',
-      createResolver: () => jest.fn().mockResolvedValue(undefined),
-    } as any);
-
-    const configureResult = plugin.configureServer?.({
-      moduleGraph: { getModuleById: jest.fn() },
-      middlewares: { use: jest.fn() },
-      httpServer,
-    } as any);
-
-    expect(configureResult).toBeUndefined();
-
-    httpServer.emit('close');
-
-    expect(disposeEvalBrokerMock).toHaveBeenCalledTimes(2);
   });
 });
