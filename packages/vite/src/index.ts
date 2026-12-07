@@ -62,8 +62,8 @@ type WarnContext = Pick<Rollup.PluginContext, 'warn'>;
 
 type Environment = 'client' | 'ssr';
 
-// A processor diagnostic keeps its location, whatever its severity: a
-// diagnostic must not fail a build that passed before.
+// Every processor diagnostic is a warning with its location, whatever its
+// severity: a diagnostic must not fail a build that passed before.
 const reportWarning = (context: WarnContext, warning: HostWarning): void => {
   if (warning.source === 'pipeline') {
     context.warn(warning.message);
