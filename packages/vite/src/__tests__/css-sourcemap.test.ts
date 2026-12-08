@@ -1,37 +1,49 @@
 import path from 'path';
 
-import { SourceMapConsumer } from 'source-map';
+import { SourceMapConsumer, SourceMapGenerator } from 'source-map';
 
-import type { Rules } from '@wyw-in-js/shared';
+import { createFakeHostSessions, css as hostCss } from './transformMock';
 
-// eslint-disable-next-line import/no-relative-packages -- not part of the transform public API
-import { extractCssFromAst } from '../../../transform/src/transform/generators/extract';
-
-const transformMock = jest.fn();
+const fake = createFakeHostSessions();
 
 const loadWywInJS = () => import('../index?css-sourcemap-test');
 
 jest.mock('vite', () => require('./viteMock').createViteMock());
 
 jest.mock('@wyw-in-js/transform', () =>
-  require('./transformMock').createTransformMock({
-    transform: (...args: unknown[]) => transformMock(...args),
-  })
+  require('./transformMock').createTransformMock(fake)
 );
 
-const rules: Rules = {
-  '.first': {
-    className: 'first',
-    displayName: 'First',
-    cssText: '/* two\nlines */color:red;',
-    start: { line: 3, column: 14 },
-  },
-  '.second': {
-    className: 'second',
-    displayName: 'Second',
-    cssText: 'color:blue;',
-    start: { line: 7, column: 15 },
-  },
+// A stylesheet of the engine, with a comment over two lines, and its map,
+// written by hand: each rule maps to where its template starts in the source.
+const cssText = [
+  '.first {',
+  '  /* two',
+  'lines */',
+  '  color: red;',
+  '}',
+  '.second {',
+  '  color: blue;',
+  '}',
+].join('\n');
+
+const selectors = ['.first', '.second'];
+
+const cssSourceMap = (source: string) => {
+  const generator = new SourceMapGenerator({ file: 'entry.wyw-in-js.css' });
+  generator.addMapping({
+    generated: { line: 1, column: 0 },
+    name: '.first',
+    original: { line: 3, column: 14 },
+    source,
+  });
+  generator.addMapping({
+    generated: { line: 6, column: 0 },
+    name: '.second',
+    original: { line: 7, column: 15 },
+    source,
+  });
+  return generator.toString();
 };
 
 const marker = 'sourceMappingURL=data:application/json;base64,';
@@ -74,15 +86,12 @@ const lineNumber = (css: string, prefix: string, selector: string) => {
 
 const actualLines = (css: string) =>
   Object.fromEntries(
-    Object.keys(rules).map((selector) => [
-      selector,
-      lineNumber(css, '', selector),
-    ])
+    selectors.map((selector) => [selector, lineNumber(css, '', selector)])
   );
 
 describe('vite CSS source map', () => {
   beforeEach(() => {
-    transformMock.mockReset();
+    fake.reset();
   });
 
   it('points every mapping at the line where its rule starts', async () => {
@@ -104,18 +113,14 @@ describe('vite CSS source map', () => {
       createResolver: () => jest.fn().mockResolvedValue(undefined),
     } as any);
 
-    transformMock.mockImplementation(async () => ({
+    fake.answer = () => ({
+      changed: true,
       code: 'export const x = 1;',
-      sourceMap: null,
-      dependencies: [],
-      ...extractCssFromAst(rules, '', {
-        filename: entryId,
-        keepComments: true,
-      }),
-    }));
+      css: hostCss(cssText, cssSourceMap(entryId)),
+    });
 
     await plugin.transform?.call(
-      { resolve: jest.fn(), warn: jest.fn() } as any,
+      { warn: jest.fn() } as any,
       'console.log("test")',
       entryId
     );

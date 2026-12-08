@@ -17,11 +17,11 @@ const runTestFiles = (files: string[]) =>
   );
 
 describe('vite tests in any file order', () => {
-  it('pass when resolve-id-query runs before the eval broker tests', () => {
+  it('pass when resolve-id-query runs before the files that mock vite', () => {
     const result = runTestFiles([
       'resolve-id-query.test.ts',
       'hmr.test.ts',
-      'build-watch-dispose.test.ts',
+      'watch-files.test.ts',
     ]);
     const output = `${result.stdout}${result.stderr}`;
     const failed = output

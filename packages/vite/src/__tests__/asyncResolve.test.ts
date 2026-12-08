@@ -2,14 +2,22 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, normalize } from 'path';
 
+import type { Plugin } from 'vite';
+
+import { createFakeHostSessions, withCss } from './transformMock';
+
+const fake = createFakeHostSessions();
 const optimizeDepsMock = jest.fn();
-const asyncResolveResults: Array<string | null> = [];
 const syncResolveMock = jest.fn();
 
 let requestedId = '/@react-refresh';
 let requestedImporter = '/entry.tsx';
 
 const loadWywInJS = () => import('../index?async-resolve-test');
+
+// Where Node resolution, which the plugin falls back to, finds a package.
+const nodeResolved = (what: string) =>
+  join(__dirname, 'node_modules', `${what}.js`);
 
 const createLogger = () => {
   const log = (() => undefined) as unknown as ((...args: unknown[]) => void) & {
@@ -76,27 +84,54 @@ jest.mock('vite', () =>
 );
 
 jest.mock('@wyw-in-js/transform', () =>
-  require('./transformMock').createTransformMock({
-    transform: jest.fn(async (_services, _code, asyncResolve) => {
-      const resolved = await asyncResolve(requestedId, requestedImporter, []);
-      asyncResolveResults.push(resolved);
-      return {
-        code: _code,
-        sourceMap: null,
-        cssText: undefined,
-        dependencies: [],
-      };
-    }),
-  })
+  require('./transformMock').createTransformMock(fake)
 );
+
+// The root imports `requestedId` for evaluation. Like the session, the fake
+// resolves that dependency through the resolver the plugin gave it, and the
+// output lists it without its query, or as unresolved on a miss.
+const answerWithDependency = () => {
+  fake.answer = async ({ context, input }) => {
+    const resolved = await input.bundler
+      .resolve(
+        { importer: requestedImporter, specifier: requestedId, stack: [] },
+        context
+      )
+      .catch(() => null);
+    return withCss('export {};', '.root{}', {
+      dependencies: resolved === null ? [] : [resolved.split('?', 1)[0]],
+      unresolved: resolved === null ? [requestedId] : [],
+    });
+  };
+};
+
+type HotUpdate = (ctx: {
+  file: string;
+  modules: [];
+}) => Array<{ id: string }> | undefined;
+
+const startServer = (plugin: Plugin, server: object = {}) =>
+  plugin.configureServer?.({
+    moduleGraph: { getModuleById: (id: string) => ({ id }) },
+    reloadModule: async () => undefined,
+    ...server,
+  } as any);
+
+// The modules HMR transforms again when `file` changes.
+const refreshedBy = (plugin: Plugin, file: string) =>
+  ((plugin.handleHotUpdate as HotUpdate)({ file, modules: [] }) ?? []).map(
+    (module) => module.id
+  );
 
 describe('vite asyncResolve', () => {
   beforeEach(() => {
     optimizeDepsMock.mockClear();
-    syncResolveMock.mockClear();
-    asyncResolveResults.length = 0;
+    syncResolveMock.mockReset();
+    syncResolveMock.mockImplementation(nodeResolved);
     requestedId = '/@react-refresh';
     requestedImporter = '/entry.tsx';
+    fake.reset();
+    answerWithDependency();
   });
 
   it('ignores Vite virtual ids like /@react-refresh', async () => {
@@ -111,6 +146,7 @@ describe('vite asyncResolve', () => {
       base: '/',
       createResolver: () => resolveFn,
     } as any);
+    startServer(plugin);
 
     await plugin.transform?.call(
       { warn: jest.fn() } as any,
@@ -119,7 +155,8 @@ describe('vite asyncResolve', () => {
     );
 
     expect(optimizeDepsMock).not.toHaveBeenCalled();
-    expect(asyncResolveResults).toContain(null);
+    expect(refreshedBy(plugin, '/entry.tsx')).toEqual(['/entry.tsx']);
+    expect(refreshedBy(plugin, '/@react-refresh')).toEqual([]);
   });
 
   it('falls back to syncResolve when Vite resolves to missing cache entry', async () => {
@@ -127,12 +164,9 @@ describe('vite asyncResolve', () => {
     requestedId = 'react';
     const cacheDir = join(__dirname, '.vite-cache');
     const missingCacheEntry = join(cacheDir, 'deps', 'react.js');
-    const fallbackPath = join(__dirname, 'node_modules', 'react.js');
     const resolveFn = jest
       .fn()
       .mockResolvedValue(`${missingCacheEntry}?v=deadbeef`);
-
-    syncResolveMock.mockReturnValue(fallbackPath);
 
     const plugin = wywInJS();
     plugin.configResolved({
@@ -143,6 +177,7 @@ describe('vite asyncResolve', () => {
       cacheDir,
       createResolver: () => resolveFn,
     } as any);
+    startServer(plugin);
 
     await plugin.transform?.call(
       { warn: jest.fn() } as any,
@@ -151,8 +186,8 @@ describe('vite asyncResolve', () => {
     );
 
     expect(optimizeDepsMock).not.toHaveBeenCalled();
-    expect(syncResolveMock).toHaveBeenCalledWith('react', '/entry.tsx', []);
-    expect(asyncResolveResults).toContain(fallbackPath);
+    expect(refreshedBy(plugin, nodeResolved('react'))).toEqual(['/entry.tsx']);
+    expect(refreshedBy(plugin, missingCacheEntry)).toEqual([]);
   });
 
   it('waits for depsOptimizer to finish processing optimized deps files', async () => {
@@ -192,9 +227,7 @@ describe('vite asyncResolve', () => {
         cacheDir,
         createResolver: () => resolveFn,
       } as any);
-      plugin.configureServer?.({
-        environments: { client: { depsOptimizer } },
-      } as any);
+      startServer(plugin, { environments: { client: { depsOptimizer } } });
 
       await plugin.transform?.call(
         { warn: jest.fn() } as any,
@@ -203,8 +236,8 @@ describe('vite asyncResolve', () => {
       );
 
       expect(optimizeDepsMock).not.toHaveBeenCalled();
-      expect(syncResolveMock).not.toHaveBeenCalled();
-      expect(asyncResolveResults).toContain(missingCacheEntry);
+      expect(refreshedBy(plugin, missingCacheEntry)).toEqual(['/entry.tsx']);
+      expect(refreshedBy(plugin, nodeResolved('react'))).toEqual([]);
     } finally {
       rmSync(cacheDir, { recursive: true, force: true });
     }
@@ -222,6 +255,7 @@ describe('vite asyncResolve', () => {
       base: '/',
       createResolver: () => resolveFn,
     } as any);
+    startServer(plugin);
 
     const tempDir = mkdtempSync(join(tmpdir(), 'wyw-vite-fs-'));
     try {
@@ -237,62 +271,10 @@ describe('vite asyncResolve', () => {
         '/entry.tsx'
       );
 
-      expect(syncResolveMock).not.toHaveBeenCalled();
-      expect(asyncResolveResults).toContain(normalize(filePath));
+      expect(refreshedBy(plugin, normalize(filePath))).toEqual(['/entry.tsx']);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
-  });
-
-  it('passes string Vite aliases to native resolver options', async () => {
-    const { default: wywInJS } = await loadWywInJS();
-    const plugin = wywInJS({
-      oxcOptions: {
-        resolver: {
-          alias: {
-            existing: ['/custom-existing'],
-          },
-          conditionNames: ['...'],
-        },
-      },
-    });
-
-    plugin.configResolved({
-      root: process.cwd(),
-      mode: 'development',
-      command: 'serve',
-      base: '/',
-      createResolver: () => jest.fn().mockResolvedValue('/resolved.ts'),
-      resolve: {
-        alias: [
-          { find: '@', replacement: '/project/src' },
-          { find: 'existing', replacement: '/project/vite-existing' },
-          { find: /^virtual:/, replacement: '/project/virtual' },
-        ],
-      },
-    } as any);
-
-    const transformModule = await import('@wyw-in-js/transform');
-    const transformMock = transformModule.transform as unknown as jest.Mock;
-    transformMock.mockClear();
-
-    await plugin.transform?.call(
-      { warn: jest.fn() } as any,
-      'console.log("test")',
-      '/entry.tsx'
-    );
-
-    expect(
-      transformMock.mock.calls[0][0].options.pluginOptions.oxcOptions
-    ).toEqual({
-      resolver: {
-        alias: {
-          '@': ['/project/src'],
-          existing: ['/custom-existing'],
-        },
-        conditionNames: ['...'],
-      },
-    });
   });
 
   it('does not fall back to node resolve for query ids', async () => {
@@ -307,6 +289,7 @@ describe('vite asyncResolve', () => {
       base: '/',
       createResolver: () => resolveFn,
     } as any);
+    startServer(plugin);
 
     requestedId = '/assets/icon.svg?raw';
 
@@ -316,54 +299,10 @@ describe('vite asyncResolve', () => {
       '/entry.tsx'
     );
 
-    expect(syncResolveMock).not.toHaveBeenCalled();
-    expect(asyncResolveResults).toContain('/assets/icon.svg');
+    expect(refreshedBy(plugin, '/assets/icon.svg')).toEqual(['/entry.tsx']);
   });
 
-  it('reuses client cache within context and isolates SSR cache', async () => {
-    const { default: wywInJS } = await loadWywInJS();
-    const plugin = wywInJS();
-    const resolveFn = jest.fn().mockResolvedValue('/resolved.ts');
-
-    plugin.configResolved({
-      root: process.cwd(),
-      mode: 'development',
-      command: 'serve',
-      base: '/',
-      createResolver: () => resolveFn,
-    } as any);
-
-    const transformModule = await import('@wyw-in-js/transform');
-    const transformMock = transformModule.transform as unknown as jest.Mock;
-    transformMock.mockClear();
-
-    const ctxA = { warn: jest.fn() } as any;
-    const ctxB = { warn: jest.fn() } as any;
-
-    await plugin.transform?.call(ctxA, 'console.log("a")', '/entry.tsx', {
-      ssr: false,
-    });
-    await plugin.transform?.call(ctxA, 'console.log("b")', '/entry.tsx', {
-      ssr: false,
-    });
-    await plugin.transform?.call(ctxB, 'console.log("c")', '/entry.tsx', {
-      ssr: true,
-    });
-
-    const cacheA1 = transformMock.mock.calls[0][0].cache;
-    const cacheA2 = transformMock.mock.calls[1][0].cache;
-    const cacheSsr = transformMock.mock.calls[2][0].cache;
-    const resolverA1 = transformMock.mock.calls[0][2];
-    const resolverA2 = transformMock.mock.calls[1][2];
-    const resolverSsr = transformMock.mock.calls[2][2];
-
-    expect(cacheA1).toBe(cacheA2);
-    expect(cacheA1).not.toBe(cacheSsr);
-    expect(resolverA1).toBe(resolverA2);
-    expect(resolverA1).not.toBe(resolverSsr);
-  });
-
-  it('keeps resolver stable across repeated configResolved calls', async () => {
+  it('resolves with the resolver of the latest configResolved', async () => {
     const { default: wywInJS } = await loadWywInJS();
     const plugin = wywInJS();
 
@@ -382,10 +321,7 @@ describe('vite asyncResolve', () => {
         base: '/',
         createResolver: () => resolveFnA,
       } as any);
-
-      const transformModule = await import('@wyw-in-js/transform');
-      const transformMock = transformModule.transform as unknown as jest.Mock;
-      transformMock.mockClear();
+      startServer(plugin);
 
       requestedId = 'a';
 
@@ -395,7 +331,7 @@ describe('vite asyncResolve', () => {
         '/entry.tsx'
       );
 
-      const resolverA = transformMock.mock.calls[0][2];
+      expect(refreshedBy(plugin, normalize(fileA))).toEqual(['/entry.tsx']);
 
       const resolveFnB = jest.fn().mockResolvedValue(fileB);
       plugin.configResolved({
@@ -414,11 +350,8 @@ describe('vite asyncResolve', () => {
         '/entry.tsx'
       );
 
-      const resolverB = transformMock.mock.calls[1][2];
-
-      expect(resolverA).toBe(resolverB);
-      expect(asyncResolveResults).toContain(normalize(fileA));
-      expect(asyncResolveResults).toContain(normalize(fileB));
+      expect(refreshedBy(plugin, normalize(fileB))).toEqual(['/entry.tsx']);
+      expect(refreshedBy(plugin, normalize(fileA))).toEqual([]);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

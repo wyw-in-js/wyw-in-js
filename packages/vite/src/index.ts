@@ -10,32 +10,33 @@ import path from 'path';
 
 import { createFilter, loadEnv } from 'vite';
 import type {
+  FilterPattern,
   ModuleNode,
   Plugin,
   ResolvedConfig,
+  Rollup,
   ViteDevServer,
-  FilterPattern,
 } from 'vite';
 
-import {
-  asyncResolverFactory,
-  logger,
-  mergeOxcResolverAlias,
-  syncResolve,
-  toNativeResolverAlias,
-  type NativeResolverAlias,
-} from '@wyw-in-js/shared';
+import { asyncResolverFactory, logger, syncResolve } from '@wyw-in-js/shared';
 import type {
+  HostEngine,
+  HostResolveRequest,
+  HostSession,
+  HostWarning,
   IFileReporterOptions,
-  ParallelTransforms,
   ParallelTransformsOption,
   PluginOptions,
   Preprocessor,
-  Result as TransformResult,
-  TransformCacheCollection as TransformCacheCollectionType,
-  WYWTransformDiagnostic,
 } from '@wyw-in-js/transform';
-import * as transformPkg from '@wyw-in-js/transform';
+import {
+  createFileReporter,
+  createHostEngine,
+  createHostSession,
+  createTransformManifest,
+  getFileIdx,
+  stringifyTransformManifest,
+} from '@wyw-in-js/transform';
 
 import {
   findWywCssAssetFileName,
@@ -54,41 +55,48 @@ import type {
   OutputBundleLike,
   RollupOutputLike,
 } from './cssAssets.js';
-import { getWatchFiles } from './watchFiles.js';
+import { isWatchFile } from './watchFiles.js';
 
-const {
-  createParallelTransforms,
-  createTransformManifest,
-  createFileReporter,
-  disposeEvalBroker,
-  getFileIdx,
-  stringifyTransformManifest,
-  transform,
-  TransformCacheCollection,
-} = transformPkg;
+/** The context of the hook call a warning of a session belongs to. */
+type WarnContext = Pick<Rollup.PluginContext, 'warn'>;
 
-type MetadataManifest = NonNullable<TransformResult['metadata']> & {
-  cssFile?: string;
-  source: string;
-  version: 1;
+type Environment = 'client' | 'ssr';
+
+// Every processor diagnostic is a warning with its location, whatever its
+// severity: a diagnostic must not fail a build that passed before.
+const reportWarning = (context: WarnContext, warning: HostWarning): void => {
+  if (warning.source === 'pipeline') {
+    context.warn(warning.message);
+    return;
+  }
+
+  context.warn({
+    id: warning.filename,
+    loc: warning.start
+      ? {
+          column: warning.start.column,
+          file: warning.filename,
+          line: warning.start.line,
+        }
+      : undefined,
+    message: `[wyw-in-js] ${warning.severity} [${warning.category}] ${warning.message}`,
+    pluginCode: warning.category,
+  });
 };
 
-const createMetadataManifest = (
-  metadata: NonNullable<TransformResult['metadata']>,
-  context: Pick<MetadataManifest, 'cssFile' | 'source'>
-): MetadataManifest =>
-  typeof createTransformManifest === 'function'
-    ? createTransformManifest(metadata, context)
-    : {
-        ...metadata,
-        ...context,
-        version: 1,
-      };
-
-const stringifyMetadataManifest = (manifest: MetadataManifest): string =>
-  typeof stringifyTransformManifest === 'function'
-    ? stringifyTransformManifest(manifest)
-    : `${JSON.stringify(manifest, null, 2)}\n`;
+// Warnings that no output carries: those of a failed call, and those that
+// came after their call settled.
+const onWarning = (
+  warning: HostWarning,
+  context: WarnContext | undefined
+): void => {
+  if (context) {
+    reportWarning(context, warning);
+  } else {
+    // eslint-disable-next-line no-console
+    console.warn(warning.message);
+  }
+};
 
 type VitePluginOptions = {
   debug?: IFileReporterOptions | false | null | undefined;
@@ -108,9 +116,6 @@ type VitePluginOptions = {
   ssrDevCssPath?: string;
   transformLibraries?: boolean;
 } & Partial<PluginOptions>;
-
-type OverrideContext = NonNullable<PluginOptions['overrideContext']>;
-type OverrideContextArgs = Parameters<OverrideContext>;
 
 export type { Plugin };
 
@@ -195,34 +200,22 @@ export default function wywInJS({
   let ssrDevCssVersion = 0;
   let config: ResolvedConfig;
   let devServer: ViteDevServer;
-  let importMetaEnvForEval: {
-    client: Record<string, unknown>;
-    ssr: Record<string, unknown>;
-  } | null = null;
-  let nativeResolverAlias: NativeResolverAlias = {};
-  // transform() memoizes normalized options by object identity: [client, ssr]
-  let pluginOptionsByEnv: Partial<PluginOptions>[] = [];
-  // Worker scopes get plain options; import.meta.env goes in contextGlobals.
-  let workerPluginOptions: Partial<PluginOptions> = rest;
-  let parallelTransforms: ParallelTransforms | null = null;
-  const buildOverrideContext =
-    (getEnv: () => Record<string, unknown> | undefined): OverrideContext =>
-    (context: OverrideContextArgs[0], filename: OverrideContextArgs[1]) => {
-      const env = getEnv();
-      const withEnv = env
-        ? { ...context, __wyw_import_meta_env: env }
-        : context;
-
-      return rest.overrideContext
-        ? rest.overrideContext(withEnv, filename)
-        : withEnv;
-    };
-  const overrideContextClient: OverrideContext = buildOverrideContext(
-    () => importMetaEnvForEval?.client
-  );
-  const overrideContextSsr: OverrideContext = buildOverrideContext(
-    () => importMetaEnvForEval?.ssr
-  );
+  // The values of `import.meta.env` for evaluation, by environment.
+  let importMetaEnvForEval: Record<Environment, Record<string, unknown>> = {
+    client: {},
+    ssr: {},
+  };
+  // Created by `configResolved`; without it a session runs on an engine of
+  // its own.
+  let engine: HostEngine | undefined;
+  // Opened by the first transform of their environment.
+  const sessions: Record<Environment, HostSession<WarnContext> | null> = {
+    client: null,
+    ssr: null,
+  };
+  // The dependencies of each root, by its id without query, from its last
+  // output with CSS: the roots whose CSS HMR and watch rebuilds refresh.
+  const rootDependencies = new Map<string, readonly string[]>();
 
   const ssrDevCssEnabled = Boolean(ssrDevCss);
   const [ssrDevCssPathname, ssrDevCssQuery] = (
@@ -323,24 +316,43 @@ export default function wywInJS({
     }, 0);
   };
 
-  // <dependency id, targets>
-  const targets: { dependencies: string[]; id: string }[] = [];
-  const clientCache = new TransformCacheCollection();
-  const ssrCache = new TransformCacheCollection();
-  const caches = new Set<TransformCacheCollectionType>([clientCache, ssrCache]);
-  // Idempotent; the next evaluation starts a new eval runner. `build --watch`
-  // disposes after every build, so no runner outlives the watcher.
-  const disposeEvalBrokers = () => {
-    for (const cache of caches) {
-      disposeEvalBroker(cache);
-    }
+  const openSessions = (): HostSession<WarnContext>[] =>
+    [sessions.client, sessions.ssr].filter(
+      (session): session is HostSession<WarnContext> => session !== null
+    );
+
+  // Final for these sessions: a transform after it opens new ones.
+  const closeSessions = async (): Promise<void> => {
+    const open = openSessions();
+    sessions.client = null;
+    sessions.ssr = null;
+    rootDependencies.clear();
+    await Promise.all(open.map((session) => session.close()));
   };
 
-  const getCache = (isSsr: boolean): TransformCacheCollectionType =>
-    isSsr ? ssrCache : clientCache;
+  /**
+   * Invalidates a changed file in every open session, then the dependencies
+   * of the roots it affects: an edit of a module that a dependency imports
+   * for evaluation does not reach the root through the file alone. Returns
+   * the affected roots that produced CSS.
+   */
+  const invalidateChangedFile = (file: string): string[] => {
+    const open = openSessions();
+    const affected = new Set<string>();
+    open.forEach((session) => {
+      session.invalidate([file]).forEach((root) => {
+        if (rootDependencies.has(root)) affected.add(root);
+      });
+    });
 
-  const disposeParallelTransforms = async () => {
-    await parallelTransforms?.dispose();
+    const dependencies = [...affected].flatMap(
+      (root) => rootDependencies.get(root) ?? []
+    );
+    if (dependencies.length > 0) {
+      open.forEach((session) => session.invalidate(dependencies));
+    }
+
+    return [...affected];
   };
 
   type DepInfoLike = { file: string; processing?: Promise<void> };
@@ -509,8 +521,33 @@ export default function wywInJS({
     ]
   );
 
-  const asyncResolveClient = createAsyncResolver(resolveClient);
-  const asyncResolveSsr = createAsyncResolver(resolveSsr);
+  const asyncResolvers = {
+    client: createAsyncResolver(resolveClient),
+    ssr: createAsyncResolver(resolveSsr),
+  };
+
+  const getSession = (env: Environment): HostSession<WarnContext> => {
+    const open = sessions[env];
+    if (open) return open;
+
+    const asyncResolve = asyncResolvers[env];
+    const globals = { __wyw_import_meta_env: importMetaEnvForEval[env] };
+    const session = createHostSession<WarnContext>({
+      bundler: {
+        alias: config.resolve?.alias,
+        globals,
+        resolve: ({ importer, specifier, stack }: HostResolveRequest) =>
+          asyncResolve(specifier, importer, [...stack]),
+        root: process.cwd(),
+      },
+      engine,
+      eventEmitter: emitter,
+      onWarning,
+      options: { ...rest, keepComments, prefixer, preprocessor },
+    });
+    sessions[env] = session;
+    return session;
+  };
 
   return {
     name: 'wyw-in-js',
@@ -519,50 +556,45 @@ export default function wywInJS({
       Object.keys(metadataLookup).forEach((key) => {
         delete metadataLookup[key];
       });
-      // Workers load the transform pipeline while Vite reads the entries.
-      parallelTransforms?.start();
     },
     async buildEnd() {
       onDone(process.cwd());
-      if (config.command === 'build') {
-        disposeEvalBrokers();
-        if (config.build.watch) parallelTransforms?.disposeEvalBrokers();
-        else await disposeParallelTransforms();
-      }
+      if (config.command !== 'build') return;
+      // `build --watch` keeps the sessions and their caches for the next
+      // build, which `watchChange` invalidates; only the eval runners stop.
+      if (config.build.watch) await engine?.release();
+      else await closeSessions();
     },
     async closeBundle() {
       // A dev server runs closeBundle when it closes, also in middleware mode,
       // which has no httpServer to emit 'close'. buildEnd does not do: in the
       // full-bundle dev mode of Vite 8 it runs after the first bundle.
       if (config.command !== 'serve') return;
-      disposeEvalBrokers();
-      await disposeParallelTransforms();
+      await closeSessions();
     },
     async closeWatcher() {
-      await disposeParallelTransforms();
+      await closeSessions();
+    },
+    watchChange(id: string) {
+      // The dev server invalidates in `handleHotUpdate`.
+      if (config.command === 'build') invalidateChangedFile(id);
     },
     configResolved(resolvedConfig: ResolvedConfig) {
       config = resolvedConfig;
       viteResolver = config.createResolver();
-      nativeResolverAlias = toNativeResolverAlias(config.resolve?.alias);
-      const oxcOptions = mergeOxcResolverAlias(
-        rest.oxcOptions,
-        nativeResolverAlias
-      );
-      pluginOptionsByEnv = [overrideContextClient, overrideContextSsr].map(
-        (overrideContext) => ({ ...rest, oxcOptions, overrideContext })
-      );
-      workerPluginOptions = { ...rest, oxcOptions };
-      disposeParallelTransforms();
-      parallelTransforms =
-        typeof createParallelTransforms === 'function'
-          ? createParallelTransforms({
-              onFallback: (message: string) =>
-                config.logger.warn(`[wyw-in-js] ${message}`),
-              parallel,
-              unsupported: debug ? 'the `debug` option is set' : null,
-            })
-          : null;
+      // Sessions keep the facts they opened with: the next transform opens
+      // new ones on the new engine.
+      closeSessions();
+      if (parallel && debug) {
+        config.logger.warn(
+          '[wyw-in-js] Transforms run on the main thread because the `debug` option is set.'
+        );
+      }
+      engine = createHostEngine({
+        onFallback: (message: string) =>
+          config.logger.warn(`[wyw-in-js] ${message}`),
+        workers: debug ? undefined : parallel,
+      });
 
       if (preserveCssPaths && config.command === 'build') {
         const outputs = config.build.rollupOptions.output;
@@ -616,8 +648,7 @@ export default function wywInJS({
     configureServer(_server) {
       devServer = _server;
       devServer.httpServer?.once('close', () => {
-        disposeEvalBrokers();
-        disposeParallelTransforms();
+        closeSessions();
       });
 
       if (ssrDevCssEnabled && config.command === 'serve') {
@@ -683,27 +714,8 @@ export default function wywInJS({
       // it's module, so just transform it
       if (ctx.modules.length) return ctx.modules;
 
-      // Select affected modules of changed dependency
-      const affected = targets.filter(
-        (x) =>
-          // file is dependency of any target
-          x.dependencies.some((dep) => dep === ctx.file) ||
-          // or changed module is a dependency of any target
-          x.dependencies.some((dep) => ctx.modules.some((m) => m.file === dep))
-      );
-      const deps = affected.flatMap((target) => target.dependencies);
-
-      // eslint-disable-next-line no-restricted-syntax
-      for (const depId of deps) {
-        for (const cache of caches) {
-          cache.invalidateForFile(depId);
-        }
-        parallelTransforms?.invalidateForFile(depId);
-      }
-
-      return affected
-        .map((target) => devServer.moduleGraph.getModuleById(target.id))
-        .concat(ctx.modules)
+      return invalidateChangedFile(ctx.file)
+        .map((id) => devServer.moduleGraph.getModuleById(id))
         .filter((m): m is ModuleNode => !!m);
     },
     generateBundle(outputOptions, bundle) {
@@ -779,7 +791,7 @@ export default function wywInJS({
         !filter(url) ||
         id in cssLookup
       )
-        return;
+        return undefined;
 
       const log = logger.extend('vite').extend(getFileIdx(id));
 
@@ -790,57 +802,12 @@ export default function wywInJS({
           ? transformOptions
           : Boolean(transformOptions?.ssr);
 
-      const transformServices = {
-        options: {
-          filename: id,
-          root: process.cwd(),
-          prefixer,
-          keepComments,
-          preprocessor,
-          pluginOptions: pluginOptionsByEnv[isSsr ? 1 : 0],
-        },
-        cache: getCache(isSsr),
-        emitWarning: (message: string) => this.warn(message),
-        eventEmitter: emitter,
-      };
+      const output = await getSession(isSsr ? 'ssr' : 'client').transform(
+        { code, filename: id },
+        this
+      );
 
-      const asyncResolve = isSsr ? asyncResolveSsr : asyncResolveClient;
-      const env = isSsr ? 'ssr' : 'client';
-      const workerScope = parallelTransforms?.scope(env, () => ({
-        asyncResolveKey: `vite:${env}`,
-        contextGlobals: importMetaEnvForEval
-          ? { __wyw_import_meta_env: importMetaEnvForEval[env] }
-          : undefined,
-        keepComments,
-        pluginOptions: workerPluginOptions,
-        prefixer,
-        preprocessor,
-        root: process.cwd(),
-      }));
-
-      const result: TransformResult = workerScope
-        ? await workerScope.transform({
-            asyncResolve,
-            code,
-            emitWarning: transformServices.emitWarning,
-            filename: id,
-          })
-        : await transform(transformServices, code, asyncResolve);
-
-      result.diagnostics?.forEach((diagnostic: WYWTransformDiagnostic) => {
-        this.warn({
-          id: diagnostic.filename,
-          loc: diagnostic.start
-            ? {
-                column: diagnostic.start.column,
-                file: diagnostic.filename,
-                line: diagnostic.start.line,
-              }
-            : undefined,
-          message: `[wyw-in-js] ${diagnostic.severity} [${diagnostic.category}] ${diagnostic.message}`,
-          pluginCode: diagnostic.category,
-        });
-      });
+      output.warnings.forEach((warning) => reportWarning(this, warning));
 
       const relativeId = normalizeToPosix(path.relative(config.root, id));
       const metadataFilename = replaceModuleExtension(id, '.wyw-in-js.json');
@@ -848,14 +815,13 @@ export default function wywInJS({
 
       delete metadataLookup[metadataRelativePath];
 
-      if (result.metadata) {
-        const cssFile =
-          typeof result.cssText === 'string' && result.cssText !== ''
-            ? replaceModuleExtension(relativeId, '.wyw-in-js.css')
-            : undefined;
+      if (output.metadata) {
+        const cssFile = output.css
+          ? replaceModuleExtension(relativeId, '.wyw-in-js.css')
+          : undefined;
 
-        metadataLookup[metadataRelativePath] = stringifyMetadataManifest(
-          createMetadataManifest(result.metadata, {
+        metadataLookup[metadataRelativePath] = stringifyTransformManifest(
+          createTransformManifest(output.metadata, {
             cssFile,
             source: relativeId,
           })
@@ -871,36 +837,22 @@ export default function wywInJS({
         config.command === 'build' &&
         typeof this.addWatchFile === 'function'
       ) {
-        const watchFiles = await getWatchFiles(
-          result,
-          async (dependency) =>
-            (await this.resolve(dependency, url, { isEntry: false }))?.id
-        );
-        watchFiles.forEach((file) => this.addWatchFile(file));
+        output.dependencies
+          .filter(isWatchFile)
+          .forEach((file) => this.addWatchFile(file));
       }
 
-      let { cssText, dependencies } = result;
-
-      // Heads up, there are three cases:
-      // 1. cssText is undefined, it means that file was not transformed
-      // 2. cssText is empty, it means that file was transformed, but it does not contain any styles
-      // 3. cssText is not empty, it means that file was transformed and it contains styles
-
-      if (typeof cssText === 'undefined') {
+      // Without CSS metadata the file was not transformed.
+      if (!output.changed) {
         cssFilesByModuleId.delete(id);
-        return;
+        return undefined;
       }
 
-      if (cssText === '') {
+      // Transformed, without styles.
+      if (output.css === null) {
         cssFilesByModuleId.delete(id);
-        /* eslint-disable-next-line consistent-return */
-        return {
-          code: result.code,
-          map: result.sourceMap,
-        };
+        return { code: output.code, map: output.map };
       }
-
-      dependencies ??= [];
 
       const cssFilename = normalizeToPosix(
         replaceModuleExtension(id, '.wyw-in-js.css')
@@ -913,8 +865,9 @@ export default function wywInJS({
 
       const cssId = `/${cssRelativePath}`;
 
-      if (sourceMap && result.cssSourceMapText) {
-        const map = Buffer.from(result.cssSourceMapText).toString('base64');
+      let cssText = output.css.text;
+      if (sourceMap && output.css.map) {
+        const map = Buffer.from(output.css.map).toString('base64');
         cssText += `/*# sourceMappingURL=data:application/json;base64,${map}*/`;
       }
 
@@ -922,18 +875,7 @@ export default function wywInJS({
       cssLookup[cssFilename] = cssText;
       cssFileLookup[cssId] = cssFilename;
 
-      result.code += `\nimport ${JSON.stringify(cssFilename)};\n`;
-
-      for (let i = 0, end = dependencies.length; i < end; i++) {
-        // eslint-disable-next-line no-await-in-loop
-        const depModule = await this.resolve(dependencies[i], url, {
-          isEntry: false,
-        });
-        if (depModule) dependencies[i] = depModule.id;
-      }
-      const target = targets.find((t) => t.id === id);
-      if (!target) targets.push({ id, dependencies });
-      else target.dependencies = dependencies;
+      rootDependencies.set(id, output.dependencies);
 
       if (didCssChange) {
         const reloadTarget = getCssReloadTarget(
@@ -947,8 +889,11 @@ export default function wywInJS({
           ssrDevCssVersion += 1;
         }
       }
-      /* eslint-disable-next-line consistent-return */
-      return { code: result.code, map: result.sourceMap };
+
+      return {
+        code: `${output.code}\nimport ${JSON.stringify(cssFilename)};\n`,
+        map: output.map,
+      };
     },
   };
 }
