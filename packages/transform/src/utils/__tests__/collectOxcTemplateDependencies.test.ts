@@ -1816,4 +1816,74 @@ describe('collectOxcTemplateDependencies', () => {
     expect(result.code).not.toContain('const _exp = () => ({');
     expect(result.code).not.toContain('const _exp2 = () => ({');
   });
+
+  describe('type-only imports', () => {
+    it.each([
+      ['default', 'import type Theme from "./theme";'],
+      ['namespace', 'import type * as Theme from "./theme";'],
+    ])(
+      'resolves a template reference to the local value next to a later `import type` %s',
+      (_kind, typeImport) => {
+        const code = dedent`
+          const Theme = { color: 'blue' };
+
+          const template = tag\`${'${Theme.color}'}\`;
+
+          ${typeImport}
+        `;
+
+        const result = collectOxcTemplateDependencies(code, filename, true);
+
+        expect(result.staticValueCandidates).toEqual([]);
+        expect(result.expressionValues[0].importedFrom ?? []).not.toContain(
+          './theme'
+        );
+        expect(result.staticValues).toEqual([{ name: '_exp', value: 'blue' }]);
+      }
+    );
+
+    it('binds no imported value for `import type` default and namespace specifiers', () => {
+      const code = dedent`
+        import type Theme from './theme';
+        import type * as N from './theme';
+
+        const template = tag\`${'${Theme.color}'}${'${N.color}'}\`;
+      `;
+
+      const result = collectOxcTemplateDependencies(code, filename, true);
+
+      expect(result.staticValueCandidates).toEqual([]);
+      result.expressionValues.forEach((value) => {
+        expect(value.importedFrom ?? []).not.toContain('./theme');
+      });
+    });
+
+    it('still binds value imports of default and namespace specifiers', () => {
+      const code = dedent`
+        import Theme from './theme';
+        import * as N from './theme';
+
+        const template = tag\`${'${Theme.color}'}${'${N.color}'}\`;
+      `;
+
+      const result = collectOxcTemplateDependencies(code, filename, true);
+
+      expect(
+        result.expressionValues.map((value) => value.importedFrom)
+      ).toEqual([['./theme'], ['./theme']]);
+      expect(result.staticValueCandidates).toEqual([
+        {
+          imports: [{ imported: 'default', local: 'Theme', source: './theme' }],
+          name: '_exp',
+          source: 'Theme.color',
+        },
+        expect.objectContaining({
+          imports: [
+            expect.objectContaining({ importLocal: 'N', source: './theme' }),
+          ],
+          name: '_exp2',
+        }),
+      ]);
+    });
+  });
 });

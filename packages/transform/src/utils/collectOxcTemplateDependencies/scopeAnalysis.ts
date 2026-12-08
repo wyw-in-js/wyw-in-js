@@ -119,6 +119,10 @@ const getImportSpecifierInfo = (
     return null;
   }
 
+  if (isTypeOnlyImportSpecifier(statement, specifier)) {
+    return null;
+  }
+
   if (specifier.type === 'ImportDefaultSpecifier') {
     return {
       imported: 'default',
@@ -131,10 +135,6 @@ const getImportSpecifierInfo = (
       imported: '*',
       local,
     };
-  }
-
-  if (isTypeOnlyImportSpecifier(statement, specifier)) {
-    return null;
   }
 
   return {
