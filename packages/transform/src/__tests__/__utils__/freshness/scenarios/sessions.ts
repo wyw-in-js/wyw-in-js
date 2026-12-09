@@ -1,21 +1,10 @@
-import type { FreshnessScenario, KnownBug } from '../types';
+import type { FreshnessScenario } from '../types';
 
 import { fromCache, rootWithDep, runtimeValue, styled } from './sources';
 
 const fullRecompute = {
   prepared: ['dep.ts', 'root.ts'],
   evaluated: ['dep.ts', 'root.ts'],
-};
-
-const loaderRootRecompute: KnownBug = {
-  impact: 'performance',
-  description:
-    'After an edit of a dependency that comes from loadDependencyCode, the ' +
-    'next repeated transform of the root prepares and evaluates the root ' +
-    'once more (the dependency itself comes from the cache): the new loader ' +
-    'code is reported as a second change after the root has already taken ' +
-    'the disk edit into account.',
-  intended: fromCache,
 };
 
 /**
@@ -239,12 +228,10 @@ export const sessionScenarios: FreshnessScenario[] = [
       {
         do: 'transform',
         calls: [{ file: 'root.ts' }],
-        expect: {
-          css: { 'root.ts': ['color:red-loaded;'] },
-          prepared: ['root.ts'],
-          evaluated: ['root.ts'],
-        },
-        knownBug: loaderRootRecompute,
+        note:
+          'the loader code that follows the disk edit is no second change ' +
+          'of dep.ts',
+        expect: { css: { 'root.ts': ['color:red-loaded;'] }, ...fromCache },
       },
     ],
   },
@@ -599,7 +586,7 @@ export const sessionScenarios: FreshnessScenario[] = [
         calls: [{ file: 'page.ts' }],
         expect: {
           css: { 'page.ts': ['color:red-accent;', 'margin:0;'] },
-          prepared: ['page.ts'],
+          prepared: ['page.ts', 'palette.ts', 'theme.ts'],
           evaluated: ['page.ts'],
         },
         knownBug: {
