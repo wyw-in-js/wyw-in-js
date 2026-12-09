@@ -119,6 +119,13 @@ const facetKinds: readonly FacetKind[] = [
   'exports',
 ];
 
+/** The facets of a node in the order the walk reads their edges. */
+const stateKinds: readonly FacetKind[] = [
+  'entrypoints',
+  'barrelManifests',
+  'exports',
+];
+
 const noGraphs: ReadonlySet<RequestId> = new Set();
 
 const noEdges: FacetEdges = new Map();
@@ -134,6 +141,17 @@ export interface SourceCheck {
 }
 
 const max = (left: number, right: number) => (left > right ? left : right);
+
+/** The edges of all facets of a node: an output edge wins. */
+const joinEdges = (facets: readonly FacetState[]): Map<RequestId, EdgeKind> => {
+  const edges = new Map<RequestId, EdgeKind>();
+  facets.forEach((facet) => {
+    facet.edges.forEach((kind, id) => {
+      if (kind === 'output' || !edges.has(id)) edges.set(id, kind);
+    });
+  });
+  return edges;
+};
 
 /** Records that the walk found the facet `kind` of `id` stale. */
 const markStale = (walk: Walk, id: RequestId, kind: FacetKind): void => {
@@ -353,7 +371,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
         ? this.nodeGeneration(key, entrypoint)
         : undefined;
     };
-    return facetKinds.flatMap((kind): FacetState[] => {
+    return stateKinds.flatMap((kind): FacetState[] => {
       const generation = generationOf(kind);
       if (generation === undefined) return [];
       return [
@@ -385,9 +403,14 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
       this.entrypoint(id),
       this.graph.nodeEdges(key)
     );
-    const entrypointEdges = this.graph.facetEdges(key, 'entrypoints');
+    const states = this.facetStates(key);
+    const entrypointEdges = states.find((facet) => facet.kind === 'entrypoints')
+      ?.edges;
+    const edges = joinEdges(states);
     const nextPath = new Set(path).add(id);
+    const visits = new Map<RequestId, Visit>();
     const visitEdge = (dependency: RequestId, kind: EdgeKind) =>
+      (edges.get(dependency) === kind && visits.get(dependency)) ||
       this.visit(walk, dependency, nextPath, {
         force: options.force || (forced?.has(dependency) ?? false),
         kind,
@@ -395,17 +418,18 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
 
     let latest = 0;
     let unknown = false;
-    for (const [dependency, kind] of this.graph.edgesOf(key)) {
+    edges.forEach((kind, dependency) => {
       const visit = visitEdge(dependency, kind);
+      visits.set(dependency, visit);
       const makesStale =
         visit.latest > options.generation &&
         (entrypointEdges?.has(dependency) ?? false);
       collectUnknownGraphs(visit, makesStale, options.unknownGraphs);
       latest = max(latest, visit.latest);
       if (visit.unknown && !makesStale) unknown = true;
-    }
+    });
 
-    const facets = this.facetStates(key).map((facet) => {
+    const facets = states.map((facet) => {
       let facetLatest = 0;
       facet.edges.forEach((kind, dependency) => {
         facetLatest = max(facetLatest, visitEdge(dependency, kind).latest);
