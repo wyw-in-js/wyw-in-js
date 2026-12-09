@@ -548,6 +548,13 @@ export class ModuleGraph<
     return edges;
   }
 
+  /** The edges of the facet `kind` of the node `key`. */
+  public facetEdges(key: CacheKey, kind: FacetKind): FacetEdges | undefined {
+    return kind === 'entrypoints'
+      ? this.entrypointEdgesOf(key)
+      : this.facetRecords[kind].get(key)?.edges;
+  }
+
   /**
    * The edges of the entrypoint of `key`: those of its publication, joined
    * with the kept edges while that publication is unfinished, or the kept
@@ -575,7 +582,7 @@ export class ModuleGraph<
     if (kind !== 'entrypoints') return this.facetRecords[kind].get(key);
     const entrypoint = this.cache.facets().entrypoints.get(key);
     const generation = readEntrypointGeneration(entrypoint);
-    const edges = this.entrypointEdgesOf(key);
+    const edges = this.facetEdges(key, kind);
     return generation === undefined || edges === undefined
       ? undefined
       : { edges, generation };

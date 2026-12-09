@@ -307,6 +307,88 @@ describe('ModuleGraph', () => {
       expect(checkSource(X, 'export const loaded = 2;', 'loaded')).toBe(true);
       expect(graph.changedAt(toDiskPath(X))).toBe(1);
     });
+
+    it('gives a new generation to other loader output after the same output came over the edited disk', () => {
+      const { checkSource, fileSystem, graph, isCurrent, recordExports } =
+        createGraph();
+      checkSource(X, `// ${X}\n`);
+      checkSource(X, 'export const loaded = 1;', 'loaded');
+      fileSystem.write(X, '// edited\n');
+      checkSource(X, '// edited\n');
+      checkSource(X, 'export const loaded = 1;', 'loaded');
+      recordExports(A, { [X]: 'output' });
+      expect(isCurrent(A)).toBe(true);
+
+      expect(checkSource(X, 'export const loaded = 2;', 'loaded')).toBe(true);
+      expect(graph.changedAt(toDiskPath(X))).toBe(2);
+      expect(isCurrent(A)).toBe(false);
+    });
+  });
+
+  it('records the edit of a file whose forced dependency changed in the same check', () => {
+    const { checkSource, facets, fileSystem, graph, isCurrent, recordExports } =
+      createGraph();
+    const key = toCacheKey(X, null);
+    const entrypoint: IBaseCachedEntrypoint = {
+      dependencies: new Map([['./b', { resolved: B }]]),
+      invalidateOnDependencyChange: new Set([B]),
+    };
+    checkSource(B, `// ${B}\n`);
+    checkSource(X, `// ${X}\n`);
+    facets.entrypoints.set(key, entrypoint);
+    graph.recordPublication(key, entrypoint);
+    recordExports(A, { [X]: 'invalidation' });
+    fileSystem.write(B, '// b edited\n');
+    fileSystem.write(X, '// x edited\n');
+
+    expect(checkSource(X, '// x edited\n')).toBe(true);
+    expect(graph.changedAt(toDiskPath(X))).toBeDefined();
+    expect(facets.entrypoints.has(key)).toBe(false);
+    expect(isCurrent(A)).toBe(false);
+  });
+
+  it('answers for an entrypoint value that cannot take a generation as of generation 0', () => {
+    const { change, facets, graph } = createGraph();
+    const key = toCacheKey(X, null);
+    const node = { id: toRequestId(X), salt: null };
+    const frozen: IBaseCachedEntrypoint = Object.freeze({
+      dependencies: new Map([['./a', { resolved: A }]]),
+    });
+    facets.entrypoints.set(key, frozen);
+    graph.recordPublication(key, frozen);
+
+    expect(graph.facet(node, 'entrypoints')).toBe(frozen);
+    change(A);
+    expect(graph.facet(node, 'entrypoints')).toBeUndefined();
+  });
+
+  it('compares each facet of a node through its own edges with its own generation', () => {
+    const { change, checkSource, facets, graph } = createGraph();
+    const key = toCacheKey(X, null);
+    const entrypoint: IBaseCachedEntrypoint = {
+      dependencies: new Map([['./a', { resolved: A }]]),
+    };
+    [A, B, X].forEach((id) => checkSource(id, `// ${id}\n`));
+    facets.entrypoints.set(key, entrypoint);
+    graph.recordPublication(key, entrypoint);
+    change(B);
+    facets.exports.set(key, ['exports of x']);
+    graph.recordFacet(
+      key,
+      'exports',
+      new Map([[toRequestId(B), 'output']]),
+      graph.generation()
+    );
+    const observe = () => {
+      graph.observeNode(toRequestId(X));
+      return [facets.entrypoints.has(key), facets.exports.has(key)];
+    };
+
+    expect(observe()).toEqual([true, true]);
+    change(A);
+    expect(observe()).toEqual([false, true]);
+    change(B);
+    expect(observe()).toEqual([false, false]);
   });
 
   it('keeps the generation of an entrypoint value that is published again after another one', () => {

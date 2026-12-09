@@ -24,13 +24,21 @@ export class LoadedSources {
     this.sources.delete(toRequestId(filename));
   }
 
+  /**
+   * Records that the loader turned the disk bytes of `rawHash` into `code`.
+   * The same code delivered again over other bytes is tied to those bytes.
+   */
   public record(
     filename: string,
     code: string,
     rawHash: string | undefined
   ): void {
     const id = toRequestId(filename);
-    if (this.sources.get(id)?.code !== code) {
+    const source = this.sources.get(id);
+    if (
+      source?.code !== code ||
+      (rawHash !== undefined && source.rawHash !== rawHash)
+    ) {
       this.sources.set(id, { code, rawHash });
     }
   }
