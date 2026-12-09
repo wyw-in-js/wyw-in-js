@@ -78,9 +78,8 @@ const scenarios = [
       'index.js': page,
     },
     cold: { A: ['background:blue-accent;'], index: pageCss('blue-accent') },
-    // Palette edits are not consecutive: from the second edit in a row on,
-    // the roots lag one edit behind, a separate staleness of runtime values
-    // two modules away (the `transitive-dep-edit` freshness scenario).
+    // Palette edits alternate with edits of the other modules here;
+    // watch-transitive-dependency.mjs edits a palette several times in a row.
     edits: [
       {
         files: { 'palette.js': palette('red') },
