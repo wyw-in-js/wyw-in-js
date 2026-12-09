@@ -21,11 +21,17 @@
  *   hash one channel is expected to deliver after the other one changed, the
  *   stat of the file and the loaded code.
  *
- * The graph answers three questions: `facet` (a facet, if it is current),
- * `recordFacet` (record a facet with its edges at a given generation) and
- * `fileChanged` (a file changed). How a change is detected stays with the
- * cache. The calls of the pipeline observer stay in the cache as well. The
- * graph reads files only through the adapter of the cache.
+ * - The generation of an entrypoint lives on the entrypoint value itself
+ *   (`entrypointGeneration.ts`).
+ *
+ * The graph answers `facet` (a facet, if it is current), `recordFacet`
+ * (record a facet with its edges at a given generation) and `fileChanged` (a
+ * file changed). It also detects changes: it observes the disk, checks the
+ * sources of entrypoints and evicts stale entries (`moduleGraphChanges.ts`).
+ * Every answer about freshness goes through one walk of the closure there.
+ * The graph reads files only through the adapter of the cache, and evicts
+ * entries and learns about unknown graphs through the cache, which keeps the
+ * calls of the pipeline observer.
  */
 import type { BarrelManifestCacheEntry } from '../transform/barrelManifest.types';
 
@@ -45,11 +51,16 @@ import {
 } from './cacheTypes';
 import { ContentHashes } from './contentHashes';
 import { hashDiskContent } from './diskContent';
+import {
+  readEntrypointGeneration,
+  writeEntrypointGeneration,
+} from './entrypointGeneration';
 import { FileInvalidations } from './fileInvalidations';
 import { FileScopedStore, type FileScopedStoreToken } from './fileScopedStore';
 import type { CacheFileSystem } from './fileSystem';
 import { readFileStat, type FileStat } from './fileStat';
 import type { LoadedSources } from './loadedSource';
+import { ModuleGraphChanges, type SourceCheck } from './moduleGraphChanges';
 
 /** The public maps of a cache: the values of the facets of its nodes. */
 export interface GraphFacets<TEntrypoint extends IBaseCachedEntrypoint> {
@@ -64,10 +75,16 @@ export interface GraphFacets<TEntrypoint extends IBaseCachedEntrypoint> {
  * it, never once when it is created.
  */
 export interface GraphCacheFields<TEntrypoint extends IBaseCachedEntrypoint> {
+  /** The key of the cached values of the request `id` under the salt. */
+  cacheKey(id: string): CacheKey;
+  /** Whether a walk with `token` may pass the unknown graph of `id`. */
+  canTraverseUnknownGraph(id: string, token?: object): boolean;
   facets(): GraphFacets<TEntrypoint>;
   fileSystem(): CacheFileSystem;
   /** The loaded code of each request, with the disk bytes it came from. */
   loadedSources(): LoadedSources;
+  /** Evicts the value of the request `id` from a public map. */
+  invalidateCache(kind: FacetKind, id: string): void;
   /** The keys of the entrypoints published under the current salt. */
   publishedEntrypoints(): Set<string>;
 }
@@ -157,19 +174,16 @@ export class ModuleGraph<
     EntrypointDependencySnapshot
   >();
 
-  /**
-   * The generation at which each entrypoint object was first published. Keyed
-   * by the object: one that is evicted and published again keeps its own, so
-   * a change between the two publications stays visible.
-   */
-  private readonly publicationGenerations = new WeakMap<object, number>();
-
   private readonly staticFacts = new Map<
     FileScopedStoreToken<unknown>,
     FileScopedStore<unknown>
   >();
 
-  public constructor(private readonly cache: GraphCacheFields<TEntrypoint>) {}
+  private readonly changes: ModuleGraphChanges<TEntrypoint>;
+
+  public constructor(private readonly cache: GraphCacheFields<TEntrypoint>) {
+    this.changes = new ModuleGraphChanges(this, cache);
+  }
 
   /** The current clock: the generation a facet recorded now gets. */
   public generation(): number {
@@ -190,12 +204,11 @@ export class ModuleGraph<
       value === undefined ? undefined : this.getFacetRecord(key, kind);
     if (
       record === undefined ||
-      this.changedAfter(node.id, record.generation) ||
-      this.dependsOnChange(
+      this.changes.changedAfter(
+        node.id,
         node.salt,
         record.edges,
-        record.generation,
-        new Set([node.id])
+        record.generation
       )
     ) {
       return undefined;
@@ -321,34 +334,60 @@ export class ModuleGraph<
     this.keptNodeEdges.delete(key);
   }
 
-  /** The generation at which `entrypoint` was first published. */
-  public publicationGeneration(entrypoint: object): number | undefined {
-    return this.publicationGenerations.get(entrypoint);
-  }
-
-  /** Records a publication of `entrypoint` under the node `key`. */
+  /**
+   * Records a publication of `entrypoint` under the node `key`. A value
+   * without a generation, one created outside the pipeline, gets the clock.
+   */
   public recordPublication(key: CacheKey, entrypoint: unknown): void {
     this.cache.publishedEntrypoints().add(key);
-    if (
-      entrypoint &&
-      typeof entrypoint === 'object' &&
-      !this.publicationGenerations.has(entrypoint)
-    ) {
-      this.publicationGenerations.set(entrypoint, this.clock);
+    if (entrypoint && typeof entrypoint === 'object') {
+      writeEntrypointGeneration(entrypoint, this.clock);
     }
   }
 
-  /** A replacement that was never published inherits the generation. */
-  public inheritPublicationGeneration(
-    entrypoint: object,
-    previous: object
-  ): void {
-    if (!this.publicationGenerations.has(entrypoint)) {
-      this.publicationGenerations.set(
-        entrypoint,
-        this.publicationGenerations.get(previous) ?? 0
-      );
+  /**
+   * Checks the source `content` that `source` delivered for `id` and the
+   * closure of its node, evicts what is stale, and returns whether the node
+   * changed or its graph is unknown.
+   */
+  public checkSource(
+    id: RequestId,
+    content: string,
+    source: ContentSource,
+    check: SourceCheck
+  ): boolean {
+    return this.changes.checkSource(id, content, source, check);
+  }
+
+  /** Whether the file of `id`, read at `diskPath`, changed on disk. */
+  public checkFile(id: RequestId, diskPath?: DiskPath): boolean {
+    return this.changes.checkFile(id, diskPath);
+  }
+
+  /** Observes the closure of the node of `id` and evicts what is stale. */
+  public observeNode(id: RequestId): void {
+    this.changes.observeNode(id);
+  }
+
+  /** The source of `id` on disk, read through the adapter of the cache. */
+  public readSource(id: RequestId): string | undefined {
+    try {
+      return this.cache.fileSystem().readFile(toDiskPath(id));
+    } catch {
+      return undefined;
     }
+  }
+
+  /**
+   * Evicts the entries of every request of the file of `id` under `salt`, and
+   * marks an invalidation for `id`. The file gets no new generation.
+   */
+  public invalidateFile(id: RequestId, salt: string | null): void {
+    const requests = this.fileChanged(toDiskPath(id), 'explicit', salt);
+    new Set([id, ...requests]).forEach((request) => {
+      this.changes.evictEntries(request);
+    });
+    this.markInvalidated(id);
   }
 
   public contentHash(
@@ -494,38 +533,19 @@ export class ModuleGraph<
     published.forEach((key) => publishedEntrypoints.add(remap(key)));
   }
 
-  private changedAfter(id: RequestId, generation: number): boolean {
-    return (this.changedFiles.get(toDiskPath(id)) ?? 0) > generation;
-  }
-
-  private dependsOnChange(
-    salt: string | null,
-    edges: FacetEdges,
-    generation: number,
-    visited: Set<RequestId>
-  ): boolean {
-    for (const [id, edge] of edges) {
-      if (this.changedAfter(id, generation)) return true;
-      if (edge === 'output' && !visited.has(id)) {
-        visited.add(id);
-        const key = toCacheKey(id, salt);
-        const nodeEdges = [
-          ...recordedFacetKinds.map((kind) =>
-            this.cache.facets()[kind].has(key)
-              ? this.facetRecords[kind].get(key)?.edges
-              : undefined
-          ),
-          this.entrypointEdgesOf(key),
-        ];
-        for (const next of nodeEdges) {
-          if (next && this.dependsOnChange(salt, next, generation, visited)) {
-            return true;
-          }
-        }
-      }
-    }
-
-    return false;
+  /**
+   * The edges of the node `key`: those of its entrypoint and of its recorded
+   * facets. A file that one of them reads as an output edge is an output edge.
+   */
+  public edgesOf(key: CacheKey): Map<RequestId, EdgeKind> {
+    const edges = new Map(this.entrypointEdgesOf(key));
+    recordedFacetKinds.forEach((kind) => {
+      if (!this.cache.facets()[kind].has(key)) return;
+      this.facetRecords[kind].get(key)?.edges.forEach((edge, id) => {
+        if (edge === 'output' || !edges.has(id)) edges.set(id, edge);
+      });
+    });
+    return edges;
   }
 
   /**
@@ -554,10 +574,7 @@ export class ModuleGraph<
   ): FacetRecord | undefined {
     if (kind !== 'entrypoints') return this.facetRecords[kind].get(key);
     const entrypoint = this.cache.facets().entrypoints.get(key);
-    const generation =
-      entrypoint === undefined
-        ? undefined
-        : this.publicationGenerations.get(entrypoint);
+    const generation = readEntrypointGeneration(entrypoint);
     const edges = this.entrypointEdgesOf(key);
     return generation === undefined || edges === undefined
       ? undefined

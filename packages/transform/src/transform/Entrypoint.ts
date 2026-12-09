@@ -1,5 +1,9 @@
 import { invariant } from 'ts-invariant';
 
+import {
+  readEntrypointGeneration,
+  writeEntrypointGeneration,
+} from '../cache/entrypointGeneration';
 import type { ParentEntrypoint } from '../types';
 
 import { getActionContextOwners } from './ActionContext';
@@ -131,6 +135,7 @@ export class Entrypoint extends BaseEntrypoint {
       invalidateOnDependencyChange
     );
     services.cache.assertEpoch(cacheEpoch);
+    writeEntrypointGeneration(this, services.cache.getGraphGeneration());
 
     // Keep the released lifecycle API independent from internal cache epochs.
     // Namespace rotations retire an epoch without advancing the compatibility
@@ -655,6 +660,7 @@ export class Entrypoint extends BaseEntrypoint {
       this.invalidateOnDependencyChange
     );
 
+    writeEntrypointGeneration(evaluated, readEntrypointGeneration(this) ?? 0);
     evaluated.initialCode = this.initialCode;
     evaluated.hasTransformResult = this.#hasTransformResult;
     evaluated.hasWywMetadata = this.#hasWywMetadata;

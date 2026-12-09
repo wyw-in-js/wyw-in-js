@@ -35,6 +35,11 @@ export class LoadedSources {
     }
   }
 
+  /** The hash of the disk bytes that the loaded code of `filename` came from. */
+  public diskHashOf(filename: string): string | undefined {
+    return this.sources.get(toRequestId(filename))?.rawHash;
+  }
+
   public get(filename: string, rawHash: string): string | undefined {
     const source = this.sources.get(toRequestId(filename));
     return source?.rawHash === rawHash ? source.code : undefined;

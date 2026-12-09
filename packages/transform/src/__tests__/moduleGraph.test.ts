@@ -36,8 +36,13 @@ const createGraph = () => {
   const loadedSources = new LoadedSources();
   const publishedEntrypoints = new Set<string>();
   const graph = new ModuleGraph({
+    cacheKey: (id) => toCacheKey(id, null),
+    canTraverseUnknownGraph: () => false,
     facets: () => facets,
     fileSystem: () => fileSystem,
+    invalidateCache: (kind, id) => {
+      facets[kind].delete(toCacheKey(id, null));
+    },
     loadedSources: () => loadedSources,
     publishedEntrypoints: () => publishedEntrypoints,
   });
@@ -65,7 +70,24 @@ const createGraph = () => {
   const change = (path: string) =>
     graph.fileChanged(toDiskPath(path), 'content');
 
-  return { change, facets, graph, isCurrent, recordExports };
+  const checkSource = (
+    id: string,
+    content: string,
+    source: 'fs' | 'loaded' = 'fs'
+  ) =>
+    graph.checkSource(toRequestId(id), content, source, {
+      unknownDependencyGraphs: new Set(),
+    });
+
+  return {
+    change,
+    checkSource,
+    facets,
+    fileSystem,
+    graph,
+    isCurrent,
+    recordExports,
+  };
 };
 
 describe('ModuleGraph', () => {
@@ -254,6 +276,64 @@ describe('ModuleGraph', () => {
         expect(after).toEqual({ [A]: false, [B]: false });
       });
     });
+  });
+
+  describe('loader output of a file', () => {
+    it('gives no new generation to the first loader revision over the disk bytes the graph saw', () => {
+      const { checkSource, graph } = createGraph();
+      checkSource(X, `// ${X}\n`);
+
+      expect(checkSource(X, 'export const loaded = 1;', 'loaded')).toBe(true);
+      expect(graph.changedAt(toDiskPath(X))).toBeUndefined();
+    });
+
+    it('gives a new generation to other loader output over the same disk bytes', () => {
+      const { checkSource, graph } = createGraph();
+      checkSource(X, `// ${X}\n`);
+      checkSource(X, 'export const loaded = 1;', 'loaded');
+
+      expect(checkSource(X, 'export const loaded = 2;', 'loaded')).toBe(true);
+      expect(graph.changedAt(toDiskPath(X))).toBe(1);
+    });
+
+    it('gives no second generation to loader output that follows a disk edit the graph saw', () => {
+      const { checkSource, fileSystem, graph } = createGraph();
+      checkSource(X, `// ${X}\n`);
+      checkSource(X, 'export const loaded = 1;', 'loaded');
+      fileSystem.write(X, '// edited\n');
+
+      expect(checkSource(X, '// edited\n')).toBe(true);
+      expect(graph.changedAt(toDiskPath(X))).toBe(1);
+      expect(checkSource(X, 'export const loaded = 2;', 'loaded')).toBe(true);
+      expect(graph.changedAt(toDiskPath(X))).toBe(1);
+    });
+  });
+
+  it('keeps the generation of an entrypoint value that is published again after another one', () => {
+    const { change, checkSource, facets, graph } = createGraph();
+    const key = toCacheKey(X, null);
+    const node = { id: toRequestId(X), salt: null };
+    const publish = (entrypoint: IBaseCachedEntrypoint) => {
+      facets.entrypoints.set(key, entrypoint);
+      graph.recordPublication(key, entrypoint);
+    };
+    const first: IBaseCachedEntrypoint = {
+      dependencies: new Map([['./a', { resolved: A }]]),
+    };
+    const second: IBaseCachedEntrypoint = {
+      dependencies: new Map([['./a', { resolved: A }]]),
+    };
+    checkSource(A, `// ${A}\n`);
+
+    publish(first);
+    change(A);
+    publish(second);
+    expect(graph.facet(node, 'entrypoints')).toBe(second);
+
+    publish(first);
+    expect(graph.facet(node, 'entrypoints')).toBeUndefined();
+    expect(checkSource(X, `// ${X}\n`)).toBe(true);
+    expect(facets.entrypoints.has(key)).toBe(false);
   });
 
   it('forgets facets and edges for a new key salt, but keeps generations and fingerprints', () => {
