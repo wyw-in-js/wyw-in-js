@@ -865,7 +865,7 @@ export class Entrypoint extends BaseEntrypoint {
       ) {
         throw new AbortError('superseded');
       }
-      const parsedInvalidation = services.cache.invalidateIfChangedWithDetails(
+      const parsedInvalidation = services.cache.confirmSource(
         this.name,
         this.#originalCode,
         this.initialCode === undefined ? 'fs' : 'loaded',
