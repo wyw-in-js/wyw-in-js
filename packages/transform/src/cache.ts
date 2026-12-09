@@ -132,10 +132,6 @@ export class TransformCacheCollection<
     return this.publicationVersion;
   }
 
-  protected getEntrypoint(filename: string): TEntrypoint | undefined {
-    return this.get('entrypoints', filename);
-  }
-
   protected hasPublishedEntrypoint(
     filename: string,
     publishedEntrypoint: TEntrypoint

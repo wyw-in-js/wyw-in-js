@@ -1,8 +1,3 @@
-export interface DependencyToCheck {
-  resolved: string | null;
-  readOnly?: boolean;
-}
-
 export interface IBaseCachedEntrypoint {
   dependencies: Map<string, { resolved: string | null }>;
   hasTransformResult?: boolean;

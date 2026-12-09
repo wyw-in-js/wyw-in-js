@@ -83,9 +83,6 @@ export abstract class CacheFreshness<
   protected abstract getCurrentEpoch(): TransformCacheEpoch;
 
   /** @internal */
-  protected abstract getEntrypoint(filename: string): TEntrypoint | undefined;
-
-  /** @internal */
   protected abstract getKey(key: string): string;
 
   /** @internal */
