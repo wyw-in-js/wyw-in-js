@@ -20,11 +20,12 @@
  *    edit the graph already recorded. Other loader output over the same disk
  *    bytes gives the file a new generation.
  *
- * The walk evicts nothing: it returns the latest change below a node, the
- * unknown graphs and the stale facets. The operations that start it give it
- * an observer of the disk through the adapter of the cache (the stat of a
- * file, and its bytes only when the stat moved; rule 1 applies there) and
- * evict the stale facets it found.
+ * An operation that checks a node does it in three parts. It observes the
+ * files of the closure on disk through the adapter of the cache (the stat of
+ * a file, and its bytes only when the stat moved; rule 1 applies there). The
+ * walk then reads what the observation saw and the graph, and changes
+ * nothing: it returns the latest change below the node, the unknown graphs
+ * and the stale facets. Last, the operation evicts the stale facets.
  */
 import { logger } from '@wyw-in-js/shared';
 
@@ -61,6 +62,19 @@ type ContentSource = 'fs' | 'loaded';
 
 type Observation = 'missing' | 'read' | 'stat';
 
+/**
+ * What the observation of a closure saw of one file: the node of the file as
+ * it was before, and what the disk showed.
+ */
+interface ObservedFile {
+  readonly entrypoint?: IBaseCachedEntrypoint;
+  readonly hasKeptEdges: boolean;
+  readonly observation: Observation;
+  readonly published: boolean;
+  /** The bytes were read even if the stat has no fingerprint. */
+  readonly readUnfingerprinted: boolean;
+}
+
 /** What one walk found about a node: the latest change in its closure. */
 interface Visit {
   readonly latest: number;
@@ -96,13 +110,10 @@ interface Walk {
   readonly keyOf: (id: RequestId) => CacheKey;
   readonly memo: Map<string, Visit>;
   /**
-   * Observes the file of a node before the walk reads its edges. A walk
-   * without it answers from what the graph recorded.
+   * What the observation before the walk saw of each file of the closure. A
+   * walk without it answers from what the graph recorded.
    */
-  readonly observe?: (
-    id: RequestId,
-    readUnfingerprinted: boolean
-  ) => Observation;
+  readonly observed?: ReadonlyMap<RequestId, ObservedFile>;
   /** The facets of the nodes that the walk found stale. */
   readonly stale: Map<RequestId, Set<FacetKind>>;
   readonly token?: object;
@@ -113,6 +124,22 @@ interface VisitOptions {
   /** Read the bytes of the file even if its stat has no fingerprint. */
   readonly force: boolean;
   readonly kind: EdgeKind;
+}
+
+/** One observation of a closure: what it saw, and the visits it made. */
+interface Observing {
+  readonly keyOf: (id: RequestId) => CacheKey;
+  readonly observed: Map<RequestId, ObservedFile>;
+  readonly reached: Set<string>;
+  readonly skip: ReadonlySet<RequestId>;
+}
+
+/** The edges that the walk follows from a node, and its facets. */
+interface NodeEdges {
+  readonly edges: Map<RequestId, EdgeKind>;
+  /** The dependencies whose bytes are read even with an unchanged stat. */
+  readonly forced: ReadonlySet<string> | undefined;
+  readonly states: readonly FacetState[];
 }
 
 const facetKinds: readonly FacetKind[] = [
@@ -143,6 +170,23 @@ export interface SourceCheck {
 }
 
 const max = (left: number, right: number) => (left > right ? left : right);
+
+/** The key of one visit of `id`: the walk answers it once. */
+const visitKey = (id: RequestId, options: VisitOptions): string =>
+  `${options.force ? 'forced' : 'normal'}\0${
+    options.kind === 'invalidation' ? 'read' : 'graph'
+  }\0${id}`;
+
+/**
+ * Whether a consumer that only read the file depends on its bytes alone: the
+ * module is in work, or it was never published.
+ */
+const isReadOnlyLeaf = (file: ObservedFile, readOnly: boolean): boolean =>
+  readOnly &&
+  (file.entrypoint
+    ? file.entrypoint.isProcessing === true ||
+      (file.entrypoint.processingStarted === false && !file.hasKeptEdges)
+    : !file.published);
 
 /** Records that the walk found the facet `kind` of `id` stale. */
 const markStale = (walk: Walk, id: RequestId, kind: FacetKind): void => {
@@ -182,16 +226,24 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
     source: ContentSource,
     check: SourceCheck
   ): boolean {
-    const walk = this.createWalk(check);
-    const key = walk.keyOf(id);
-    const generation = this.nodeGeneration(key, this.entrypoint(id));
+    const keyOf = (request: RequestId) => this.cache.cacheKey(request);
+    const visited = new Set(
+      [...(check.visited ?? [])].map((request) => toRequestId(request))
+    );
+    const generation = this.nodeGeneration(keyOf(id), this.entrypoint(id));
     let dependencyChanged = false;
     let facetChanged = false;
     let graphIsUnknown = false;
-    if (!walk.visited.has(id)) {
-      walk.visited.add(id);
+    if (!visited.has(id)) {
+      visited.add(id);
+      const force = check.force === true;
+      const walk = this.createWalk(
+        check.token,
+        visited,
+        this.observeClosure(keyOf, visited, { force, id })
+      );
       const edges = this.visitEdges(walk, id, new Set(), {
-        force: check.force === true,
+        force,
         generation,
         unknownGraphs: check.unknownDependencyGraphs,
       });
@@ -202,9 +254,9 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
         else markStale(walk, id, facet.kind);
       });
       graphIsUnknown = edges.unknown;
+      this.evictStale(walk);
     }
 
-    this.evictStale(walk);
     const { contentChanged } = this.acceptRevision(
       id,
       content,
@@ -243,8 +295,15 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
    * stale. Unknown graphs are no evidence of a change and are not reported.
    */
   public observeNode(id: RequestId): void {
-    const walk = this.createWalk({ unknownDependencyGraphs: new Set() });
-    this.visit(walk, id, new Set(), { force: false, kind: 'output' });
+    const keyOf = (request: RequestId) => this.cache.cacheKey(request);
+    const options: VisitOptions = { force: false, kind: 'output' };
+    const visited = new Set<RequestId>();
+    const walk = this.createWalk(
+      undefined,
+      visited,
+      this.observeClosure(keyOf, visited, { ...options, id })
+    );
+    this.visit(walk, id, new Set(), options);
     this.evictStale(walk);
   }
 
@@ -318,17 +377,114 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
     });
   }
 
-  private createWalk(check: SourceCheck): Walk {
+  private createWalk(
+    token: object | undefined,
+    visited: Set<RequestId>,
+    observed: ReadonlyMap<RequestId, ObservedFile>
+  ): Walk {
     return {
       keyOf: (id) => this.cache.cacheKey(id),
       memo: new Map(),
-      observe: (id, readUnfingerprinted) =>
-        this.observeFile(id, readUnfingerprinted),
+      observed,
       stale: new Map(),
-      token: check.token,
-      visited: new Set(
-        [...(check.visited ?? [])].map((request) => toRequestId(request))
-      ),
+      token,
+      visited,
+    };
+  }
+
+  /**
+   * Observes on disk the files of the closure that a walk from `from` passes,
+   * each before its edges are read, and returns what it saw. Without
+   * `from.kind`, the closure starts at the edges of `from.id`, whose source
+   * the caller has. Files in `skip` are not observed.
+   */
+  private observeClosure(
+    keyOf: (id: RequestId) => CacheKey,
+    skip: ReadonlySet<RequestId>,
+    from: { readonly force: boolean; readonly id: RequestId; kind?: EdgeKind }
+  ): Map<RequestId, ObservedFile> {
+    const observing: Observing = {
+      keyOf,
+      observed: new Map(),
+      reached: new Set(),
+      skip,
+    };
+    if (from.kind === undefined) {
+      this.observeEdges(observing, from.id, from.force);
+    } else {
+      this.observeReached(observing, from.id, {
+        force: from.force,
+        kind: from.kind,
+      });
+    }
+    return observing.observed;
+  }
+
+  /** Observes the files that the edges of `id` lead to, and their closure. */
+  private observeEdges(observing: Observing, id: RequestId, force: boolean) {
+    const { edges, forced } = this.nodeEdges(observing.keyOf(id), id);
+    edges.forEach((kind, dependency) => {
+      this.observeReached(observing, dependency, {
+        force: force || (forced?.has(dependency) ?? false),
+        kind,
+      });
+    });
+  }
+
+  /** Observes the file `id` that a visit with `options` reaches. */
+  private observeReached(
+    observing: Observing,
+    id: RequestId,
+    options: VisitOptions
+  ): void {
+    const key = visitKey(id, options);
+    if (observing.skip.has(id) || observing.reached.has(key)) return;
+    observing.reached.add(key);
+    const file = this.observeOnce(
+      observing.keyOf(id),
+      id,
+      options,
+      observing.observed.get(id)
+    );
+    observing.observed.set(id, file);
+    const isLeaf =
+      file.entrypoint !== undefined &&
+      isReadOnlyLeaf(file, options.kind === 'invalidation');
+    if (file.observation !== 'missing' && !isLeaf) {
+      this.observeEdges(observing, id, options.force);
+    }
+  }
+
+  /**
+   * Observes the file `id` for a visit with `options`, unless `earlier`
+   * already read as much of it as the visit asks for.
+   */
+  private observeOnce(
+    key: CacheKey,
+    id: RequestId,
+    options: VisitOptions,
+    earlier: ObservedFile | undefined
+  ): ObservedFile {
+    const entrypoint = earlier
+      ? earlier.entrypoint
+      : this.cache.facets().entrypoints.get(key);
+    const readUnfingerprinted = options.force || entrypoint === undefined;
+    if (earlier && (earlier.readUnfingerprinted || !readUnfingerprinted)) {
+      return earlier;
+    }
+
+    const hasKeptEdges = earlier
+      ? earlier.hasKeptEdges
+      : this.graph.nodeEdges(key) !== undefined;
+    const published = earlier
+      ? earlier.published
+      : this.cache.publishedEntrypoints().has(key);
+    return {
+      entrypoint,
+      hasKeptEdges,
+      observation: this.observeFile(id, readUnfingerprinted),
+      published,
+      readUnfingerprinted,
     };
   }
 
@@ -340,7 +496,10 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
    * The generation of the entrypoint of the node `key`: of its value, of the
    * edges kept after it went, or the clock for a node with neither.
    */
-  private nodeGeneration(key: CacheKey, entrypoint?: TEntrypoint): number {
+  private nodeGeneration(
+    key: CacheKey,
+    entrypoint?: IBaseCachedEntrypoint
+  ): number {
     return entrypoint
       ? readEntrypointGeneration(entrypoint) ?? 0
       : this.graph.nodeEdges(key)?.invalidationVersion ??
@@ -377,6 +536,19 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
     });
   }
 
+  /** The edges that the walk and the observation follow from `id`. */
+  private nodeEdges(key: CacheKey, id: RequestId): NodeEdges {
+    const states = this.facetStates(key);
+    return {
+      edges: joinEdges(...states.map((state) => state.edges)),
+      forced: getEffectiveInvalidationDependencies(
+        this.entrypoint(id),
+        this.graph.nodeEdges(key)
+      ),
+      states,
+    };
+  }
+
   /**
    * Walks the edges of the node `id` from `path`. An edge of its entrypoint
    * whose closure changed after `options.generation` makes the node stale.
@@ -391,15 +563,9 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
       readonly unknownGraphs: Set<string>;
     }
   ): EdgesVisit {
-    const key = walk.keyOf(id);
-    const forced = getEffectiveInvalidationDependencies(
-      this.entrypoint(id),
-      this.graph.nodeEdges(key)
-    );
-    const states = this.facetStates(key);
+    const { edges, forced, states } = this.nodeEdges(walk.keyOf(id), id);
     const entrypointEdges = states.find((facet) => facet.kind === 'entrypoints')
       ?.edges;
-    const edges = joinEdges(...states.map((state) => state.edges));
     const nextPath = new Set(path).add(id);
     const visits = new Map<RequestId, Visit>();
     const visitEdge = (dependency: RequestId, kind: EdgeKind) =>
@@ -440,7 +606,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
     options: VisitOptions
   ): Visit {
     const ownChange = this.graph.changedAt(toDiskPath(id)) ?? 0;
-    if (walk.observe === undefined) {
+    if (walk.observed === undefined) {
       // A facet carries over an invalidation edge the changes of that file.
       if (options.kind === 'invalidation' || walk.visited.has(id)) {
         return { latest: ownChange, unknown: false, unknownBelow: noGraphs };
@@ -456,51 +622,55 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
       return { latest, unknown: false, unknownBelow: noGraphs };
     }
 
-    const readOnly = options.kind === 'invalidation';
-    const memoKey = `${options.force ? 'forced' : 'normal'}\0${
-      readOnly ? 'read' : 'graph'
-    }\0${id}`;
+    const memoKey = visitKey(id, options);
     const memoized = walk.memo.get(memoKey);
     if (memoized !== undefined) return memoized;
     if (path.has(id) || walk.visited.has(id)) {
       return { latest: ownChange, unknown: false, unknownBelow: noGraphs };
     }
 
-    const visit = this.observeDependency(
+    const visit = this.visitObserved(
       walk,
-      walk.observe,
+      walk.observed.get(id) ?? this.unobservedFile(walk.keyOf(id)),
       id,
       path,
-      options,
-      readOnly
+      options
     );
     walk.memo.set(memoKey, visit);
     return visit;
   }
 
-  private observeDependency(
+  /**
+   * A file the observation did not reach, as the graph has it: only its stat
+   * counts as seen. The observation follows every edge the walk follows, so a
+   * walk does not meet one.
+   */
+  private unobservedFile(key: CacheKey): ObservedFile {
+    return {
+      entrypoint: this.cache.facets().entrypoints.get(key),
+      hasKeptEdges: this.graph.nodeEdges(key) !== undefined,
+      observation: 'stat',
+      published: this.cache.publishedEntrypoints().has(key),
+      readUnfingerprinted: false,
+    };
+  }
+
+  /** Visits the file `id` that the observation saw as `file`. */
+  private visitObserved(
     walk: Walk,
-    observe: NonNullable<Walk['observe']>,
+    file: ObservedFile,
     id: RequestId,
     path: ReadonlySet<RequestId>,
-    options: VisitOptions,
-    readOnly: boolean
+    options: VisitOptions
   ): Visit {
     const key = walk.keyOf(id);
-    const entrypoint = this.entrypoint(id);
-    const keptEdges = this.graph.nodeEdges(key);
-    const hasKeptEdges = keptEdges !== undefined;
+    const { entrypoint, hasKeptEdges, observation } = file;
     // A read-only consumer depends on the bytes it actually read, not on
     // an analysis/in-flight module's unfinished imports. Executable edges and
     // evicted previously-published modules still need a complete graph.
-    const isReadOnlyLeaf =
-      readOnly &&
-      (entrypoint
-        ? entrypoint.isProcessing === true ||
-          (entrypoint.processingStarted === false && !hasKeptEdges)
-        : !this.cache.publishedEntrypoints().has(key));
+    const isLeaf = isReadOnlyLeaf(file, options.kind === 'invalidation');
     const hasKnownGraph =
-      isReadOnlyLeaf ||
+      isLeaf ||
       (entrypoint
         ? !isEntrypointGraphIncomplete(entrypoint) || hasKeptEdges
         : hasKeptEdges);
@@ -509,7 +679,6 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
       walk.token
     );
     const unknownNode = !hasKnownGraph && !allowUnknownGraph ? id : undefined;
-    const observation = observe(id, options.force || entrypoint === undefined);
     const ownChange = this.graph.changedAt(toDiskPath(id)) ?? 0;
     if (observation === 'missing') {
       return {
@@ -529,7 +698,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
     }
 
     const edges: EdgesVisit =
-      isReadOnlyLeaf && entrypoint
+      isLeaf && entrypoint
         ? {
             facets: this.facetStates(key).map((facet) => ({
               ...facet,
