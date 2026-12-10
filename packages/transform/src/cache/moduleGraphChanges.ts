@@ -46,6 +46,7 @@ import {
 import { hashDiskContent } from './diskContent';
 import { readEntrypointGeneration } from './entrypointGeneration';
 import { isFileStatUnchanged, readFileStat, type FileStat } from './fileStat';
+import { joinEdges } from './joinEdges';
 import type {
   EdgeKind,
   FacetEdges,
@@ -142,17 +143,6 @@ export interface SourceCheck {
 }
 
 const max = (left: number, right: number) => (left > right ? left : right);
-
-/** The edges of all facets of a node: an output edge wins. */
-const joinEdges = (facets: readonly FacetState[]): Map<RequestId, EdgeKind> => {
-  const edges = new Map<RequestId, EdgeKind>();
-  facets.forEach((facet) => {
-    facet.edges.forEach((kind, id) => {
-      if (kind === 'output' || !edges.has(id)) edges.set(id, kind);
-    });
-  });
-  return edges;
-};
 
 /** Records that the walk found the facet `kind` of `id` stale. */
 const markStale = (walk: Walk, id: RequestId, kind: FacetKind): void => {
@@ -409,7 +399,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
     const states = this.facetStates(key);
     const entrypointEdges = states.find((facet) => facet.kind === 'entrypoints')
       ?.edges;
-    const edges = joinEdges(states);
+    const edges = joinEdges(...states.map((state) => state.edges));
     const nextPath = new Set(path).add(id);
     const visits = new Map<RequestId, Visit>();
     const visitEdge = (dependency: RequestId, kind: EdgeKind) =>

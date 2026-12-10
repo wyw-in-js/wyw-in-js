@@ -59,6 +59,7 @@ import { FileInvalidations } from './fileInvalidations';
 import { FileScopedStore, type FileScopedStoreToken } from './fileScopedStore';
 import type { CacheFileSystem } from './fileSystem';
 import { readFileStat, type FileStat } from './fileStat';
+import { joinEdges } from './joinEdges';
 import type { LoadedSources } from './loadedSource';
 import { ModuleGraphChanges, type SourceCheck } from './moduleGraphChanges';
 
@@ -538,14 +539,14 @@ export class ModuleGraph<
    * facets. A file that one of them reads as an output edge is an output edge.
    */
   public edgesOf(key: CacheKey): Map<RequestId, EdgeKind> {
-    const edges = new Map(this.entrypointEdgesOf(key));
-    recordedFacetKinds.forEach((kind) => {
-      if (!this.cache.facets()[kind].has(key)) return;
-      this.facetRecords[kind].get(key)?.edges.forEach((edge, id) => {
-        if (edge === 'output' || !edges.has(id)) edges.set(id, edge);
-      });
-    });
-    return edges;
+    return joinEdges(
+      this.entrypointEdgesOf(key),
+      ...recordedFacetKinds.map((kind) =>
+        this.cache.facets()[kind].has(key)
+          ? this.facetRecords[kind].get(key)?.edges
+          : undefined
+      )
+    );
   }
 
   /** The edges of the facet `kind` of the node `key`. */
@@ -568,11 +569,7 @@ export class ModuleGraph<
     if (!isEntrypointGraphIncomplete(entrypoint)) {
       return getEntrypointEdges(entrypoint);
     }
-    const edges = new Map(getEntrypointEdges(kept));
-    getEntrypointEdges(entrypoint).forEach((edge, id) => {
-      if (edge === 'output' || !edges.has(id)) edges.set(id, edge);
-    });
-    return edges;
+    return joinEdges(getEntrypointEdges(kept), getEntrypointEdges(entrypoint));
   }
 
   private getFacetRecord(
