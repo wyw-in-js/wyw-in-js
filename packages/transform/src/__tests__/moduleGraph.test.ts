@@ -391,6 +391,19 @@ describe('ModuleGraph', () => {
     expect(observe()).toEqual([false, false]);
   });
 
+  it('reports a file whose exports depend on an edited file as changed, without a new generation of its own', () => {
+    const { checkSource, facets, fileSystem, graph, recordExports } =
+      createGraph();
+    checkSource(B, `// ${B}\n`);
+    recordExports(X, { [B]: 'invalidation' });
+    fileSystem.write(B, '// b edited\n');
+    fileSystem.write(X, `// ${X}\n`);
+
+    expect(graph.checkFile(toRequestId(X))).toBe(true);
+    expect(facets.exports.has(toCacheKey(X, null))).toBe(false);
+    expect(graph.changedAt(toDiskPath(X))).toBeUndefined();
+  });
+
   it('keeps the generation of an entrypoint value that is published again after another one', () => {
     const { change, checkSource, facets, graph } = createGraph();
     const key = toCacheKey(X, null);

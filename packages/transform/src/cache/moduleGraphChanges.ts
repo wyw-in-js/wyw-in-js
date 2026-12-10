@@ -183,8 +183,8 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
 
   /**
    * Checks the source `content` that `source` delivered for `id`, and the
-   * closure of its node. Evicts what is stale and returns whether the node
-   * changed or its graph is unknown.
+   * closure of its node. Evicts what is stale and returns whether the source
+   * or a facet of the node changed, or its graph is unknown.
    */
   public checkSource(
     id: RequestId,
@@ -196,6 +196,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
     const key = walk.keyOf(id);
     const generation = this.nodeGeneration(key, this.entrypoint(id));
     let dependencyChanged = false;
+    let facetChanged = false;
     let graphIsUnknown = false;
     if (!walk.visited.has(id)) {
       walk.visited.add(id);
@@ -206,6 +207,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
       });
       edges.facets.forEach((facet) => {
         if (facet.latest <= facet.generation) return;
+        facetChanged = true;
         if (facet.kind === 'entrypoints') dependencyChanged = true;
         else markStale(walk, id, facet.kind);
       });
@@ -220,7 +222,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
       check.knownHash,
       dependencyChanged
     );
-    return contentChanged || dependencyChanged || graphIsUnknown;
+    return contentChanged || facetChanged || graphIsUnknown;
   }
 
   /**
