@@ -20,10 +20,11 @@
  *    edit the graph already recorded. Other loader output over the same disk
  *    bytes gives the file a new generation.
  *
- * The walk changes nothing: it returns the latest change below a node, the
- * unknown graphs and the stale facets. The operations that start it observe
- * the disk through the adapter of the cache (the stat of a file, and its
- * bytes only when the stat moved) and evict the stale facets it found.
+ * The walk evicts nothing: it returns the latest change below a node, the
+ * unknown graphs and the stale facets. The operations that start it give it
+ * an observer of the disk through the adapter of the cache (the stat of a
+ * file, and its bytes only when the stat moved; rule 1 applies there) and
+ * evict the stale facets it found.
  */
 import { logger } from '@wyw-in-js/shared';
 
