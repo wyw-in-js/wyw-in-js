@@ -147,44 +147,17 @@ export const editScenarios: FreshnessScenario[] = [
       {
         do: 'transform',
         calls: [{ file: 'root.ts' }],
-        expect: {
-          css: { 'root.ts': ['color:red-accent;'] },
-          prepared: ['root.ts'],
-          evaluated: ['root.ts'],
-        },
-        knownBug: {
-          impact: 'correctness',
-          description:
-            'The second edit of a transitive dependency does not reach the ' +
-            'root: the root is rebuilt, but theme.ts and palette.ts stay ' +
-            'cached EvaluatedEntrypoints of the previous generation, eval ' +
-            'takes their old values, and the CSS is stale (red instead of ' +
-            'green). The first edit of the same chain works: the #263 ' +
-            'symptom ("the first edit works, the next ones do not") for ' +
-            'runtime dependencies.',
-          intended: {
-            css: { 'root.ts': ['color:green-accent;'] },
-            prepared: ['palette.ts', 'root.ts', 'theme.ts'],
-            evaluated: ['palette.ts', 'root.ts', 'theme.ts'],
-          },
-        },
-      },
-      {
-        do: 'transform',
-        calls: [{ file: 'root.ts' }],
+        note: '#263: the second edit of the chain reaches the root too',
         expect: {
           css: { 'root.ts': ['color:green-accent;'] },
           prepared: ['palette.ts', 'root.ts', 'theme.ts'],
           evaluated: ['palette.ts', 'root.ts', 'theme.ts'],
         },
-        knownBug: {
-          impact: 'performance',
-          description:
-            'A consequence of the previous step: the missed edit is detected ' +
-            'only on the next transform with no changes, and that transform ' +
-            'recomputes the whole chain.',
-          intended: fromCache,
-        },
+      },
+      {
+        do: 'transform',
+        calls: [{ file: 'root.ts' }],
+        expect: { css: { 'root.ts': ['color:green-accent;'] }, ...fromCache },
       },
     ],
   },
@@ -452,19 +425,7 @@ export const editScenarios: FreshnessScenario[] = [
       {
         do: 'transform',
         calls: [{ file: 'root.ts' }],
-        expect: {
-          css: { 'root.ts': ['color:a-b2;'] },
-          prepared: ['root.ts'],
-          evaluated: ['root.ts'],
-        },
-        knownBug: {
-          impact: 'performance',
-          description:
-            'A transform with no changes after an edit inside the cycle ' +
-            'recomputes the root again (preparation and eval), although ' +
-            'nothing changed.',
-          intended: fromCache,
-        },
+        expect: { css: { 'root.ts': ['color:a-b2;'] }, ...fromCache },
       },
     ],
   },

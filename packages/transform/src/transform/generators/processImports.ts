@@ -105,7 +105,7 @@ export function* processImports(
       (cached.evaluated || canReuseTransformedDependency) &&
       isSuperSet(cached.only, requiredOnly) &&
       !hasLoop(resolved, this.entrypoint) &&
-      !this.services.cache.checkFreshness(resolved)
+      this.services.cache.isEntrypointCurrent(resolved)
     ) {
       if (Array.isArray(cached.parents)) {
         if (

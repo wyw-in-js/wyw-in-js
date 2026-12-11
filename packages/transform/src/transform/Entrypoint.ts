@@ -131,6 +131,7 @@ export class Entrypoint extends BaseEntrypoint {
       invalidateOnDependencyChange
     );
     services.cache.assertEpoch(cacheEpoch);
+    services.cache.giveEntrypointGeneration(this);
 
     // Keep the released lifecycle API independent from internal cache epochs.
     // Namespace rotations retire an epoch without advancing the compatibility
@@ -655,6 +656,7 @@ export class Entrypoint extends BaseEntrypoint {
       this.invalidateOnDependencyChange
     );
 
+    services.cache.giveEntrypointGeneration(evaluated, this);
     evaluated.initialCode = this.initialCode;
     evaluated.hasTransformResult = this.#hasTransformResult;
     evaluated.hasWywMetadata = this.#hasWywMetadata;
@@ -859,7 +861,7 @@ export class Entrypoint extends BaseEntrypoint {
       ) {
         throw new AbortError('superseded');
       }
-      const parsedInvalidation = services.cache.invalidateIfChangedWithDetails(
+      const parsedInvalidation = services.cache.confirmSource(
         this.name,
         this.#originalCode,
         this.initialCode === undefined ? 'fs' : 'loaded',

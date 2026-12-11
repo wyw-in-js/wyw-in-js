@@ -19,6 +19,7 @@ import {
 import { oxcShaker, shaker } from '../shaker';
 import { withDefaultServices } from '../transform/helpers/withDefaultServices';
 import { Entrypoint } from '../transform/Entrypoint';
+import type { IEvaluatedEntrypoint } from '../transform/EvaluatedEntrypoint';
 import { AbortError } from '../transform/actions/AbortError';
 import { isCacheEpochAbortedError } from '../transform/actions/CacheEpochAbortedError';
 import {
@@ -1451,9 +1452,17 @@ describe('EvalBroker', () => {
     const entryA = join(root, 'a.js');
     const entryB = join(root, 'b.js');
     const recoveryFile = join(root, 'recovery.js');
+    const dependency = join(root, 'dependency.js');
     const source = 'export const __wywPreval = {};';
     writeFileSync(recoveryFile, source);
+    writeFileSync(dependency, 'export const value = 1;');
     const cache = new TransformCacheCollection();
+    // The cached module imports a file whose graph the cache never saw.
+    cache.add('entrypoints', recoveryFile, {
+      dependencies: new Map([['./dependency.js', { resolved: dependency }]]),
+      evaluated: true,
+      initialCode: source,
+    } as unknown as IEvaluatedEntrypoint);
     const scopeA = {};
     const scopeB = {};
     const servicesA = createServices(root, entryA);
@@ -1471,12 +1480,6 @@ describe('EvalBroker', () => {
     servicesB.evalBroker = brokerB;
     const resetA = jest.spyOn(brokerA, 'resetAfterCacheInvalidation');
     const resetB = jest.spyOn(brokerB, 'resetAfterCacheInvalidation');
-    const freshness = jest
-      .spyOn(cache, 'invalidateIfChangedWithDetails')
-      .mockReturnValueOnce({
-        changed: false,
-        unknownDependencyGraphs: new Set([join(root, 'missing.js')]),
-      });
     let abortError: unknown;
 
     try {
@@ -1503,7 +1506,6 @@ describe('EvalBroker', () => {
         'unknown-dependency-graph'
       );
     } finally {
-      freshness.mockRestore();
       disposeEvalBroker(scopeA);
       disposeEvalBroker(scopeB);
       rmSync(root, { recursive: true, force: true });

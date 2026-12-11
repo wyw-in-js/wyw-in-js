@@ -1,4 +1,3 @@
-import { toDiskPath } from '../cache/cacheKey';
 import type { ParentEntrypoint } from '../types';
 import { currentPipelineObserver } from '../telemetry/observer';
 
@@ -239,38 +238,20 @@ function innerCreateEntrypoint(
   const graphTraversalToken =
     options.graphTraversalToken ??
     cache.createGraphTraversalToken(cacheEpoch, services.cacheRecoveryOwner);
-  let changed = false;
-  let currentCode = loadedCode;
-  let reusableLoadedCode: string | undefined;
-  let unknownDependencyGraphs = new Set<string>();
-  if (loadedCode !== undefined) {
-    ({ changed, unknownDependencyGraphs } =
-      cache.invalidateIfChangedWithDetails(
-        name,
-        loadedCode,
-        'loaded',
-        options.graphTraversalToken,
-        cacheEpoch
-      ));
-  } else {
-    try {
-      currentCode = cache.fileSystem.readFile(toDiskPath(name));
-    } catch {
-      changed = false;
-    }
-
-    if (currentCode !== undefined) {
-      reusableLoadedCode = cache.getLoadedCode(name, currentCode);
-      ({ changed, unknownDependencyGraphs } =
-        cache.invalidateIfChangedWithDetails(
-          name,
-          currentCode,
-          'fs',
-          options.graphTraversalToken,
-          cacheEpoch
-        ));
-    }
-  }
+  // The graph reads the source, observes the closure of its module and evicts
+  // what is stale: whether the cached entrypoint can be reused, superseded or
+  // has to be created anew follows from its answer.
+  const {
+    changed,
+    code: currentCode,
+    reusableLoadedCode,
+    unknownDependencyGraphs,
+  } = cache.observeEntrypoint(
+    name,
+    loadedCode,
+    options.graphTraversalToken,
+    cacheEpoch
+  );
 
   // Cache invalidation above is intentional and synchronous. From this point
   // every constructor/event callback is reentrant, so retain the exact value
@@ -517,7 +498,7 @@ function innerCreateEntrypoint(
 
   let parsedCodeChanged = false;
   if (nextOriginalCode !== undefined) {
-    const parsedInvalidation = cache.invalidateIfChangedWithDetails(
+    const parsedInvalidation = cache.confirmSource(
       name,
       nextOriginalCode,
       entrypointCode === undefined ? 'fs' : 'loaded',
