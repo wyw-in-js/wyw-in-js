@@ -1,5 +1,12 @@
 # @wyw-in-js/transform
 
+## 2.8.1
+
+### Patch Changes
+
+- 0e05b62: A transform cache that lives across rebuilds (webpack and Rspack watch, a long-lived host session, a shared `TransformCacheCollection`) now applies consecutive edits of a runtime value two imports away from a styled module rebuilt after each edit; before, its CSS stayed one edit behind from the second edit. A new module that imports a cached module gets the latest edit of that module's dependencies, a repeated transform after such an edit takes the results from the cache instead of recomputing the chain, and loader code from `loadDependencyCode` that follows a disk edit no longer makes the next transform prepare and evaluate the importing module again.
+- 3f89206: Treat `import type X from '…'` and `import type * as X from '…'` as type-only when collecting the dependencies of a template. Such a declaration no longer creates an import binding, so a template that reads a local value of the same name declared above it, as in `const Theme = { color: 'blue' }` followed later by `import type Theme from './theme'`, gets the local value instead of the value exported by the imported module.
+
 ## 2.8.0
 
 ### Minor Changes
