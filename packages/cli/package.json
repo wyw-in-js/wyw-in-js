@@ -1,6 +1,6 @@
 {
   "name": "@wyw-in-js/cli",
-  "version": "2.8.0",
+  "version": "2.8.1",
   "type": "module",
   "bin": {
     "wyw-in-js": "bin/wyw-in-js.js"
