@@ -58,6 +58,7 @@ export abstract class CacheFreshness<
       invalidateCache: (kind, id) => this.invalidateCache(kind, id),
       loadedSources: () => this.loadedSources,
       publishedEntrypoints: () => this.publishedEntrypoints,
+      recordTraversal: (id, token) => this.recordGraphTraversal(id, token),
     });
   }
 
@@ -75,6 +76,12 @@ export abstract class CacheFreshness<
     filename: string,
     graphTraversalToken?: object
   ): boolean;
+
+  /** @internal */
+  protected abstract recordGraphTraversal(
+    filename: string,
+    graphTraversalToken: object
+  ): void;
 
   /** @internal */
   protected abstract deletePendingUnknownGraph(filename: string): void;

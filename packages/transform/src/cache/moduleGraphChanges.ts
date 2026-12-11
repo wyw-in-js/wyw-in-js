@@ -20,12 +20,12 @@
  *    edit the graph already recorded. Other loader output over the same disk
  *    bytes gives the file a new generation.
  *
- * An operation that checks a node does it in three parts. It observes the
- * files of the closure on disk through the adapter of the cache (the stat of
- * a file, and its bytes only when the stat moved; rule 1 applies there). The
- * walk then reads what the observation saw and the graph, and changes
- * nothing: it returns the latest change below the node, the unknown graphs
- * and the stale facets. Last, the operation evicts the stale facets.
+ * A check of a node has three parts. It observes the files of the closure on
+ * disk, marking each as passed for the check's token (the stat of a file, and
+ * its bytes only when the stat moved; rule 1 applies there). The walk then
+ * reads what the observation saw and the graph, and changes nothing: it
+ * returns the latest change below the node, the unknown graphs and the stale
+ * facets. Last, the check evicts the stale facets.
  */
 import { logger } from '@wyw-in-js/shared';
 
@@ -132,6 +132,8 @@ interface Observing {
   readonly observed: Map<RequestId, ObservedFile>;
   readonly reached: Set<string>;
   readonly skip: ReadonlySet<RequestId>;
+  /** The token of the check, which records each file the check passes. */
+  readonly token?: object;
 }
 
 /** The edges that the walk follows from a node, and its facets. */
@@ -240,7 +242,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
       const walk = this.createWalk(
         check.token,
         visited,
-        this.observeClosure(keyOf, visited, { force, id })
+        this.observeClosure(keyOf, visited, { force, id, token: check.token })
       );
       const edges = this.visitEdges(walk, id, new Set(), {
         force,
@@ -396,18 +398,25 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
    * Observes on disk the files of the closure that a walk from `from` passes,
    * each before its edges are read, and returns what it saw. Without
    * `from.kind`, the closure starts at the edges of `from.id`, whose source
-   * the caller has. Files in `skip` are not observed.
+   * the caller has. Files in `skip` are not observed. Each observed file is
+   * recorded as passed for `from.token`.
    */
   private observeClosure(
     keyOf: (id: RequestId) => CacheKey,
     skip: ReadonlySet<RequestId>,
-    from: { readonly force: boolean; readonly id: RequestId; kind?: EdgeKind }
+    from: {
+      readonly force: boolean;
+      readonly id: RequestId;
+      readonly kind?: EdgeKind;
+      readonly token?: object;
+    }
   ): Map<RequestId, ObservedFile> {
     const observing: Observing = {
       keyOf,
       observed: new Map(),
       reached: new Set(),
       skip,
+      token: from.token,
     };
     if (from.kind === undefined) {
       this.observeEdges(observing, from.id, from.force);
@@ -440,6 +449,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
     const key = visitKey(id, options);
     if (observing.skip.has(id) || observing.reached.has(key)) return;
     observing.reached.add(key);
+    if (observing.token) this.cache.recordTraversal(id, observing.token);
     const file = this.observeOnce(
       observing.keyOf(id),
       id,

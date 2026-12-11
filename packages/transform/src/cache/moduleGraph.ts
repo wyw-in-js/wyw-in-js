@@ -80,6 +80,8 @@ export interface GraphCacheFields<TEntrypoint extends IBaseCachedEntrypoint> {
   cacheKey(id: string): CacheKey;
   /** Whether a walk with `token` may pass the unknown graph of `id`. */
   canTraverseUnknownGraph(id: string, token?: object): boolean;
+  /** Records that a check with `token` passed the file of `id`. */
+  recordTraversal(id: string, token: object): void;
   facets(): GraphFacets<TEntrypoint>;
   fileSystem(): CacheFileSystem;
   /** The loaded code of each request, with the disk bytes it came from. */

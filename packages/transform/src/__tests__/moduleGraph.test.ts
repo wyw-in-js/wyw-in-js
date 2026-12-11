@@ -45,6 +45,7 @@ const createGraph = () => {
     },
     loadedSources: () => loadedSources,
     publishedEntrypoints: () => publishedEntrypoints,
+    recordTraversal: () => {},
   });
 
   const recordExports = (

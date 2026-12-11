@@ -560,7 +560,6 @@ export abstract class CacheLifecycle<
       );
     }
     const id = toRequestId(filename);
-    state.visited.add(id);
     if (
       state.owner !== this.epochOwnerCache ||
       this.getGraphTraversalTokenError(graphTraversalToken) !== null
@@ -569,6 +568,15 @@ export abstract class CacheLifecycle<
     }
     const pending = this.epochOwner.legacyPendingUnknownGraphs.get(id);
     return !pending || pending.recoveryToken === graphTraversalToken;
+  }
+
+  // eslint-disable-next-line class-methods-use-this
+  protected recordGraphTraversal(
+    filename: string,
+    graphTraversalToken: object
+  ): void {
+    const state = getTraversalTokenState(graphTraversalToken);
+    if (state?.kind === 'legacy') state.visited.add(toRequestId(filename));
   }
 
   protected getPendingUnknownGraph(
