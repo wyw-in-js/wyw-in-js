@@ -21,8 +21,8 @@
  *   hash one channel is expected to deliver after the other one changed, the
  *   stat of the file and the loaded code.
  *
- * - The generation of an entrypoint lives on the entrypoint value itself
- *   (`entrypointGeneration.ts`).
+ * - The generation of an entrypoint lives on the entrypoint value itself,
+ *   under a key of this graph (`entrypointGeneration.ts`).
  *
  * The graph answers `facet` (a facet, if it is current), `recordFacet`
  * (record a facet with its edges at a given generation) and `fileChanged` (a
@@ -51,10 +51,7 @@ import {
 } from './cacheTypes';
 import { ContentHashes } from './contentHashes';
 import { hashDiskContent } from './diskContent';
-import {
-  readEntrypointGeneration,
-  writeEntrypointGeneration,
-} from './entrypointGeneration';
+import { EntrypointGenerations } from './entrypointGeneration';
 import { FileInvalidations } from './fileInvalidations';
 import { FileScopedStore, type FileScopedStoreToken } from './fileScopedStore';
 import type { CacheFileSystem } from './fileSystem';
@@ -159,6 +156,8 @@ export class ModuleGraph<
 
   private readonly contentHashes = new ContentHashes();
 
+  private readonly entrypointGenerations = new EntrypointGenerations();
+
   private readonly facetRecords: Record<
     RecordedFacetKind,
     Map<CacheKey, FacetRecord>
@@ -191,6 +190,22 @@ export class ModuleGraph<
   /** The current clock: the generation a facet recorded now gets. */
   public generation(): number {
     return this.clock;
+  }
+
+  /** The generation of the entrypoint value `entrypoint` in this graph. */
+  public entrypointGeneration(entrypoint: unknown): number | undefined {
+    return this.entrypointGenerations.read(entrypoint);
+  }
+
+  /**
+   * Gives the entrypoint value `entrypoint` the generation `generation` in
+   * this graph, the clock by default, unless it already has one here.
+   */
+  public giveEntrypointGeneration(
+    entrypoint: object,
+    generation: number = this.clock
+  ): void {
+    this.entrypointGenerations.write(entrypoint, generation);
   }
 
   /**
@@ -344,7 +359,7 @@ export class ModuleGraph<
   public recordPublication(key: CacheKey, entrypoint: unknown): void {
     this.cache.publishedEntrypoints().add(key);
     if (entrypoint && typeof entrypoint === 'object') {
-      writeEntrypointGeneration(entrypoint, this.clock);
+      this.giveEntrypointGeneration(entrypoint);
     }
   }
 
@@ -580,7 +595,7 @@ export class ModuleGraph<
   ): FacetRecord | undefined {
     if (kind !== 'entrypoints') return this.facetRecords[kind].get(key);
     const entrypoint = this.cache.facets().entrypoints.get(key);
-    const generation = readEntrypointGeneration(entrypoint);
+    const generation = this.entrypointGeneration(entrypoint);
     const edges = this.facetEdges(key, kind);
     return generation === undefined || edges === undefined
       ? undefined

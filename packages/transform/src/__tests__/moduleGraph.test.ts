@@ -432,6 +432,25 @@ describe('ModuleGraph', () => {
     expect(facets.entrypoints.has(key)).toBe(false);
   });
 
+  it('keeps a generation of its own in each graph that publishes one entrypoint value', () => {
+    const first = createGraph();
+    const second = createGraph();
+    const key = toCacheKey(X, null);
+    const node = { id: toRequestId(X), salt: null };
+    const entrypoint: IBaseCachedEntrypoint = {
+      dependencies: new Map([['./a', { resolved: A }]]),
+    };
+    first.change(B);
+    [first, second].forEach(({ facets, graph }) => {
+      facets.entrypoints.set(key, entrypoint);
+      graph.recordPublication(key, entrypoint);
+    });
+
+    second.change(A);
+    expect(second.graph.facet(node, 'entrypoints')).toBeUndefined();
+    expect(first.graph.facet(node, 'entrypoints')).toBe(entrypoint);
+  });
+
   it('forgets facets and edges for a new key salt, but keeps generations and fingerprints', () => {
     const { change, graph, isCurrent, recordExports } = createGraph();
     recordExports(A, { [X]: 'output' });

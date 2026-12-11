@@ -45,7 +45,6 @@ import {
   type IBaseCachedEntrypoint,
 } from './cacheTypes';
 import { hashDiskContent } from './diskContent';
-import { readEntrypointGeneration } from './entrypointGeneration';
 import { isFileStatUnchanged, readFileStat, type FileStat } from './fileStat';
 import { joinEdges } from './joinEdges';
 import type {
@@ -511,7 +510,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
     entrypoint?: IBaseCachedEntrypoint
   ): number {
     return entrypoint
-      ? readEntrypointGeneration(entrypoint) ?? 0
+      ? this.graph.entrypointGeneration(entrypoint) ?? 0
       : this.graph.nodeEdges(key)?.invalidationVersion ??
           this.graph.generation();
   }

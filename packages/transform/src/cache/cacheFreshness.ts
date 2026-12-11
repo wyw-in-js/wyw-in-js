@@ -1,10 +1,6 @@
 import { asCacheKey, toDiskPath, toRequestId, type CacheKey } from './cacheKey';
 import type { TransformCacheEpoch } from './cacheLifecycle';
 import { hashDiskContent } from './diskContent';
-import {
-  readEntrypointGeneration,
-  writeEntrypointGeneration,
-} from './entrypointGeneration';
 import type { CacheFileSystem } from './fileSystem';
 import type { LoadedSources } from './loadedSource';
 import { ModuleGraph, type GraphFacets } from './moduleGraph';
@@ -223,7 +219,7 @@ export abstract class CacheFreshness<
       this.saltedKey(filename),
       createDependencySnapshot(
         entrypoint,
-        readEntrypointGeneration(entrypoint) ?? 0
+        this.graph.entrypointGeneration(entrypoint) ?? 0
       )
     );
   }
@@ -237,7 +233,10 @@ export abstract class CacheFreshness<
       this.snapshotEntrypointDependencies(key, previous);
       // A value without a generation that replaces `previous` takes its
       // generation, so a change between the two publications stays visible.
-      writeEntrypointGeneration(value, readEntrypointGeneration(previous) ?? 0);
+      this.graph.giveEntrypointGeneration(
+        value,
+        this.graph.entrypointGeneration(previous) ?? 0
+      );
     }
   }
 
@@ -400,9 +399,17 @@ export abstract class CacheFreshness<
     );
   }
 
-  /** @internal The clock of the graph: the generation of a new entrypoint. */
-  public getGraphGeneration(): number {
-    return this.graph.generation();
+  /**
+   * @internal Gives `entrypoint` its generation in the graph of this cache:
+   * the generation of `source` there, or the clock for a new entrypoint.
+   */
+  public giveEntrypointGeneration(entrypoint: object, source?: object): void {
+    this.graph.giveEntrypointGeneration(
+      entrypoint,
+      source === undefined
+        ? this.graph.generation()
+        : this.graph.entrypointGeneration(source) ?? 0
+    );
   }
 
   public setCacheDependencies(
