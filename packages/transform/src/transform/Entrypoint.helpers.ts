@@ -141,9 +141,11 @@ export function getStack(entrypoint: ParentEntrypoint) {
   if (!entrypoint) return [];
 
   const stack = [entrypoint.name];
+  const seen = new Set<ParentEntrypoint>([entrypoint]);
 
   let { parents } = entrypoint;
-  while (parents.length) {
+  while (parents.length && !seen.has(parents[0])) {
+    seen.add(parents[0]);
     stack.push(parents[0].name);
     parents = parents[0].parents;
   }
