@@ -136,6 +136,21 @@ const main = async () => {
       },
     }
   );
+  // Circular imports between files evaluated at build time, with
+  // importOverrides configured: the override matches nothing, but the
+  // resolution of imports walks the importer chain that the cycle made cyclic.
+  await runFixture(
+    'fixtures/circular-import-overrides/index.js',
+    'fixtures/circular-import-overrides/expected.css',
+    undefined,
+    { importOverrides: { 'unused-package': { noShake: true } } }
+  );
+  await runFixture(
+    'fixtures/circular-import-overrides/index.js',
+    'fixtures/circular-import-overrides/expected.css',
+    'execute',
+    { importOverrides: { 'unused-package': { noShake: true } } }
+  );
 };
 
 main().then(
