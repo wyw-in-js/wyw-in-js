@@ -2,6 +2,7 @@ import type { Services } from '../types';
 import { createActionContext, disposeActionContext } from '../ActionContext';
 import { EventEmitter } from '../../utils/EventEmitter';
 import { Entrypoint } from '../Entrypoint';
+import { getStack } from '../Entrypoint.helpers';
 import { AbortError } from '../actions/AbortError';
 
 import { createEntrypoint, createServices } from './entrypoint-helpers';
@@ -335,6 +336,40 @@ describe('createEntrypoint', () => {
     expect(child(d, '/foo/s.js', 's')).toBe(s);
 
     expect(s.createChild('/foo/r2.js', ['default'], 'r2')).toBe('loop');
+  });
+
+  it('stops getStack on the parent chain that an import cycle builds', () => {
+    const a = createEntrypoint(services, '/foo/a.js', ['__wywPreval'], 'a');
+    a.beginProcessing();
+    const b = a.createChild('/foo/b.js', ['b'], 'b');
+    if (b === 'loop') throw new Error('unexpected loop at /foo/b.js');
+    // b imports a back while a is processing: the wider `only` is deferred
+    // and the request is a loop.
+    expect(b.createChild('/foo/a.js', ['lang'], 'a')).toBe('loop');
+    a.endProcessing();
+    const a2 = a.applyDeferredSupersede();
+    if (!a2) throw new Error('the deferred supersede was not applied');
+
+    // The importer that closed the loop is linked as a parent of a, and the
+    // parent of b is a copy of a that shares a's parents: the chain is cyclic.
+    const [copyOfA] = b.parents;
+    expect(copyOfA).not.toBe(a);
+    expect(copyOfA.parents).toBe(a.parents);
+    expect(a2.parents).toBe(a.parents);
+    expect(a.parents[0]).toBe(b);
+
+    // Fail instead of growing without end if getStack does not stop.
+    let reads = 0;
+    Object.defineProperty(copyOfA, 'name', {
+      get() {
+        reads += 1;
+        if (reads > 1000) throw new Error('getStack did not stop on a cycle');
+        return '/foo/a.js';
+      },
+    });
+
+    expect(getStack(a2)).toEqual(['/foo/a.js', '/foo/b.js', '/foo/a.js']);
+    expect(getStack(b)).toEqual(['/foo/b.js', '/foo/a.js']);
   });
 
   it('should take from cache', () => {
