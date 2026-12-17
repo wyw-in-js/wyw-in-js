@@ -2,4 +2,4 @@
 '@wyw-in-js/transform': patch
 ---
 
-`getStack` no longer loops forever when the parent chain of an entrypoint is cyclic (circular imports between evaluated files); it stops at the first repeated entrypoint instead of failing with `RangeError: Invalid array length` or exhausting memory.
+Builds no longer hang, run out of memory or fail with `RangeError: Invalid array length` when files evaluated at build time import each other in a cycle, for example with `importOverrides` configured.
