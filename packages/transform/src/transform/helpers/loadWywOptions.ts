@@ -359,19 +359,26 @@ const loadConfigFromFile = (configFile: string): Partial<StrictOptions> => {
     {}) as Partial<StrictOptions>;
 };
 
-const findConfigFile = (cwd: string): string | null => {
+// The paths the search checks, in its order: every search place of `cwd`,
+// then of each parent directory up to the root.
+function* configFileCandidates(cwd: string): Generator<string> {
   let currentDir: string | null = cwd;
 
   while (currentDir) {
     for (const searchPlace of searchPlaces) {
-      const candidate = path.join(currentDir, searchPlace);
-      if (fs.existsSync(candidate)) {
-        return candidate;
-      }
+      yield path.join(currentDir, searchPlace);
     }
 
     const parentDir = path.dirname(currentDir);
     currentDir = parentDir === currentDir ? null : parentDir;
+  }
+}
+
+const findConfigFile = (cwd: string): string | null => {
+  for (const candidate of configFileCandidates(cwd)) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
   }
 
   return null;
@@ -418,6 +425,44 @@ export const getWywConfigSource = (
   }
 
   return discoverConfigFile();
+};
+
+export type WywConfigDependencies = {
+  /** The config file that `loadWywOptions` reads, as `getWywConfigSource`. */
+  configFile: string | null;
+  /**
+   * The paths the search checked before `configFile`, in its order, or all of
+   * them when it found none; empty when `configFile` is given or disabled.
+   */
+  missing: string[];
+};
+
+/**
+ * The files that decide which config `loadWywOptions(overrides)` reads: the
+ * config file it reads and the search places that do not exist ahead of it.
+ * A bundler cache that tracks them knows when the options may change.
+ *
+ * @experimental Intended for wyw-in-js integrations; may change in a minor
+ * release.
+ */
+export const getWywConfigDependencies = (
+  overrides: PartialOptions = defaultOverrides
+): WywConfigDependencies => {
+  const configFile = getWywConfigSource(overrides);
+  if (overrides.configFile !== undefined) {
+    return { configFile, missing: [] };
+  }
+
+  const missing: string[] = [];
+  for (const candidate of configFileCandidates(process.cwd())) {
+    if (candidate === configFile) {
+      break;
+    }
+
+    missing.push(candidate);
+  }
+
+  return { configFile, missing };
 };
 
 /**
