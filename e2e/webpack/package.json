@@ -18,7 +18,7 @@
   },
   "private": true,
   "scripts": {
-    "test": "node ./scripts/test.mjs",
+    "test": "node ./scripts/test.mjs && node ./scripts/persistent-cache-config-cases.mjs",
     "test:rspack": "node ./scripts/test.mjs --rspack"
   }
 }
