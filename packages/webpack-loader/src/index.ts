@@ -439,7 +439,12 @@ const webpack5Loader: Loader = function webpack5LoaderPlugin(
   if (configDependencies.configFile) {
     this.addDependency(configDependencies.configFile);
   }
-  configDependencies.missing.forEach((file) => this.addMissingDependency(file));
+  // The context of the Rspack parallel loader has no addMissingDependency.
+  if (typeof this.addMissingDependency === 'function') {
+    configDependencies.missing.forEach((file) =>
+      this.addMissingDependency(file)
+    );
+  }
 
   const transformServices = {
     options: {
