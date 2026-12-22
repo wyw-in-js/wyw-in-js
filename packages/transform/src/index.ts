@@ -193,7 +193,11 @@ export {
    */
   syncResolveImports,
 } from './transform/generators/resolveImports';
-export { loadWywOptions } from './transform/helpers/loadWywOptions';
+export {
+  getWywConfigDependencies,
+  loadWywOptions,
+} from './transform/helpers/loadWywOptions';
+export type { WywConfigDependencies } from './transform/helpers/loadWywOptions';
 export {
   /**
    * @deprecated Internal helper; `transform()` fills in default services

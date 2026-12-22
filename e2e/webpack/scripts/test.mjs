@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import colors from 'picocolors';
 import prettier from 'prettier';
 
+import { assertPersistentCacheConfigFile } from './persistent-cache-config-file.mjs';
 import { assertSourceMaps } from './sourcemaps.mjs';
 import { assertWatchImporterFirst } from './watch-importer-first.mjs';
 import { assertWatchLoaderOutput } from './watch-loader-output.mjs';
@@ -323,6 +324,12 @@ const assertPersistentCache = async () => {
   }
 };
 
+const assertPersistentCacheConfig = async () => {
+  if (useRspack) return;
+
+  await assertPersistentCacheConfigFile(PKG_DIR);
+};
+
 const assertRspackParallelLoader = async () => {
   if (!useRspack) return;
 
@@ -443,6 +450,7 @@ const main = async () => {
 
   await assertPosixBackslashPath();
   await assertPersistentCache();
+  await assertPersistentCacheConfig();
   await assertRspackParallelLoader();
   await assertWorkerThreads();
   await assertWatchUpdates();
@@ -456,6 +464,8 @@ const run = process.argv.includes('--sourcemaps-only')
   ? () => assertSourceMaps(PKG_DIR, useRspack)
   : process.argv.includes('--persistent-cache-child')
   ? runPersistentCacheChild
+  : process.argv.includes('--persistent-cache-config-only')
+  ? assertPersistentCacheConfig
   : process.argv.includes('--watch-only')
   ? assertWatchUpdates
   : process.argv.includes('--watch-importer-first-only')

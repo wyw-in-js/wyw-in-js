@@ -28,6 +28,7 @@ import type {
 import {
   createParallelTransforms,
   disposeEvalBroker,
+  getWywConfigDependencies,
   transform,
   TransformCacheCollection,
 } from '@wyw-in-js/transform';
@@ -429,6 +430,22 @@ const webpack5Loader: Loader = function webpack5LoaderPlugin(
     ...rest,
     oxcOptions: mergeOxcResolverAlias(rest.oxcOptions, nativeResolverAlias),
   };
+
+  // The persistent cache restores a module while its dependencies stay as
+  // they were: the config file in use, and the absence of the files that the
+  // search would take before it. A worker reads the same config, from the
+  // same working directory and options.
+  const configDependencies = getWywConfigDependencies(pluginOptions);
+  if (configDependencies.configFile) {
+    this.addDependency(configDependencies.configFile);
+  }
+  // The context of the Rspack parallel loader has no addMissingDependency.
+  if (typeof this.addMissingDependency === 'function') {
+    configDependencies.missing.forEach((file) =>
+      this.addMissingDependency(file)
+    );
+  }
+
   const transformServices = {
     options: {
       filename: resourcePath,
