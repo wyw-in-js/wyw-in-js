@@ -1,10 +1,12 @@
 import * as actualShared from '@wyw-in-js/shared';
+import * as actualTransform from '@wyw-in-js/transform';
 
 const transformMock = jest.fn();
 
 // Keep the real pure helpers (request parsing, source map normalisation, CSS
 // protocol constants) and stub only what the test controls.
 const realShared = { ...actualShared };
+const { getWywConfigDependencies } = actualTransform;
 
 jest.mock('@wyw-in-js/shared', () => ({
   __esModule: true,
@@ -24,7 +26,7 @@ jest.mock('@wyw-in-js/transform', () => ({
   TransformCacheCollection: function TransformCacheCollection() {},
   transform: (...args: unknown[]) => transformMock(...args),
   disposeEvalBroker: jest.fn(),
-  getWywConfigDependencies: () => ({ configFile: null, missing: [] }),
+  getWywConfigDependencies,
 }));
 
 class TestCache {
