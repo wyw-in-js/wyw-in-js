@@ -31,6 +31,31 @@ const editBehindBarrel = (barrel: string): Record<string, string> => ({
 
 const editBehindStar = editBehindBarrel("export * from './leaf';\n");
 
+/**
+ * a.ts reads `tone` through barrel.ts. The edit is of the barrel itself: it
+ * defines `tone` instead of re-exporting it. b.ts reads it from the barrel too.
+ */
+const barrelProject = {
+  'a.ts': firstRoot('tone', './barrel'),
+  'barrel.ts': "export * from './leaf';\n",
+  'leaf.ts': runtimeValue('tone', 'blue'),
+};
+
+const editOfBarrel = {
+  'barrel.ts': runtimeValue('tone', 'red'),
+  'b.ts': newRoot('tone', './barrel'),
+};
+
+const coldBarrelBuild: Step = {
+  do: 'transform',
+  calls: [{ file: 'a.ts' }],
+  expect: {
+    css: { 'a.ts': ['color:blue;'] },
+    prepared: ['a.ts', 'leaf.ts'],
+    evaluated: ['a.ts', 'barrel.ts', 'leaf.ts'],
+  },
+};
+
 const localModule = (size: string): string =>
   `${runtimeValue('size', size)}export * from './deep';\n`;
 
@@ -251,6 +276,74 @@ const scenarios: FreshnessScenario[] = [
           evaluated: ['a.ts', 'b.ts', 'barrel.ts', 'leaf.ts'],
         },
       },
+    ],
+  },
+  {
+    id: 'new-root-edited-barrel-after-edit',
+    title:
+      'edit of a barrel that now defines the value itself, a new root ' +
+      'imports it first',
+    refs: [],
+    files: barrelProject,
+    steps: [
+      coldBarrelBuild,
+      { do: 'write', files: editOfBarrel },
+      {
+        do: 'transform',
+        calls: [{ file: 'b.ts' }],
+        expect: {
+          css: { 'b.ts': ['background:blue;'] },
+          prepared: ['b.ts'],
+          evaluated: ['b.ts'],
+        },
+        knownBug: {
+          impact: 'correctness',
+          description:
+            'The new root follows the re-exports the barrel had before the ' +
+            'edit.',
+          intended: {
+            css: { 'b.ts': ['background:red;'] },
+            prepared: ['b.ts', 'barrel.ts'],
+            evaluated: ['b.ts', 'barrel.ts'],
+          },
+        },
+      },
+      {
+        do: 'transform',
+        calls: [{ file: 'a.ts' }],
+        expect: {
+          css: { 'a.ts': ['color:red;'] },
+          prepared: ['a.ts', 'barrel.ts'],
+          evaluated: ['a.ts', 'barrel.ts'],
+          reset: 'recovery',
+        },
+        knownBug: {
+          impact: 'performance',
+          description:
+            'The edit is noticed only here, and the whole cache is reset ' +
+            'because of it.',
+          intended: { ...firstRootRebuilt, reset: 'none' },
+        },
+      },
+    ],
+  },
+  {
+    id: 'new-root-edited-barrel-after-invalidation',
+    title:
+      'edit and invalidateForFile of a barrel that now defines the value ' +
+      'itself, a new root imports it first',
+    refs: [],
+    files: barrelProject,
+    steps: [
+      coldBarrelBuild,
+      { do: 'write', files: editOfBarrel },
+      { do: 'invalidate', files: ['barrel.ts'] },
+      transformRoot('b.ts', {
+        css: { 'b.ts': ['background:red;'] },
+        prepared: ['b.ts', 'barrel.ts'],
+        evaluated: ['b.ts', 'barrel.ts'],
+      }),
+      transformRoot('a.ts', firstRootRebuilt),
     ],
   },
 ];
