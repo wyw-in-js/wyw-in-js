@@ -1,0 +1,310 @@
+import type {
+  FreshnessScenario,
+  KnownBug,
+  Step,
+  StepExpectation,
+} from '../types';
+
+import { fromCache, runtimeValue, styled } from './sources';
+
+/** The same scenario with both strategies that evaluate runtime values. */
+const withEachStrategy = (scenario: FreshnessScenario): FreshnessScenario[] =>
+  (['hybrid', 'execute'] as const).map((strategy) => ({
+    ...scenario,
+    id: strategy === 'hybrid' ? scenario.id : `${scenario.id}-${strategy}`,
+    title: `${scenario.title} (${strategy})`,
+    sessions: { default: { pluginOptions: { eval: { strategy } } } },
+  }));
+
+const firstRoot = (name: string, from: string): string =>
+  styled([`import { ${name} } from '${from}';`], `color: \${${name}};`);
+
+const newRoot = (name: string, from: string): string =>
+  styled([`import { ${name} } from '${from}';`], `background: \${${name}};`);
+
+/** a.ts reads `tone` from leaf.ts; b.ts and its barrel come with the edit. */
+const leafProject = {
+  'a.ts': firstRoot('tone', './leaf'),
+  'leaf.ts': runtimeValue('tone', 'blue'),
+};
+
+const editBehindBarrel = (barrel: string): Record<string, string> => ({
+  'leaf.ts': runtimeValue('tone', 'red'),
+  'barrel.ts': barrel,
+  'b.ts': newRoot('tone', './barrel'),
+});
+
+const editBehindStar = editBehindBarrel("export * from './leaf';\n");
+
+const localModule = (size: string): string =>
+  `${runtimeValue('size', size)}export * from './deep';\n`;
+
+/**
+ * a.ts reads `size` from local.ts. The edit adds b.ts, which reads it through
+ * barrel.ts and mid.ts. The export list of mid.ts is not known in full: it has
+ * a side effect and re-exports a file that is not processed.
+ */
+const incompleteStarProject = {
+  'a.ts': firstRoot('size', './local'),
+  'local.ts': localModule('blue'),
+  'deep.ts': runtimeValue('depth', 'deep'),
+  'data.json': '{ "unused": 1 }\n',
+};
+
+const editBehindIncompleteStar = {
+  'local.ts': localModule('red'),
+  'barrel.ts': "export * from './mid';\n",
+  'mid.ts': [
+    "console.log('mid');",
+    "export * from './local';",
+    "export * from './data.json';",
+    '',
+  ].join('\n'),
+  'b.ts': newRoot('size', './barrel'),
+};
+
+const transformRoot = (
+  file: string,
+  expect: StepExpectation,
+  knownBug?: KnownBug
+): Step => ({
+  do: 'transform',
+  calls: [{ file }],
+  expect,
+  ...(knownBug ? { knownBug } : {}),
+});
+
+const coldBuild = (...dependencies: string[]): Step =>
+  transformRoot('a.ts', {
+    css: { 'a.ts': ['color:blue;'] },
+    prepared: ['a.ts', ...dependencies],
+    evaluated: ['a.ts', ...dependencies],
+  });
+
+const firstRootRebuilt: StepExpectation = {
+  css: { 'a.ts': ['color:red;'] },
+  prepared: ['a.ts'],
+  evaluated: ['a.ts'],
+};
+
+const lostEdit = (
+  description: string,
+  intended: StepExpectation
+): KnownBug => ({
+  impact: 'correctness',
+  description:
+    `${description} The transform of the new root reads the edited file for ` +
+    'its list of exports and records these bytes as already known, so later ' +
+    'checks of the file find no change. Stale CSS.',
+  intended,
+});
+
+const staleFirstRoot: Step = transformRoot(
+  'a.ts',
+  { css: { 'a.ts': ['color:blue;'] }, ...fromCache },
+  lostEdit(
+    'The root that was built before the edit keeps the previous value.',
+    firstRootRebuilt
+  )
+);
+
+const scenarios: FreshnessScenario[] = [
+  {
+    id: 'new-root-direct-import-after-invalidation',
+    title: 'edit and invalidateForFile of a leaf, a new root imports it first',
+    refs: [],
+    files: leafProject,
+    steps: [
+      coldBuild('leaf.ts'),
+      {
+        do: 'write',
+        files: {
+          'leaf.ts': runtimeValue('tone', 'red'),
+          'b.ts': newRoot('tone', './leaf'),
+        },
+      },
+      { do: 'invalidate', files: ['leaf.ts'] },
+      transformRoot('b.ts', {
+        css: { 'b.ts': ['background:red;'] },
+        prepared: ['b.ts', 'leaf.ts'],
+        evaluated: ['b.ts', 'leaf.ts'],
+      }),
+      staleFirstRoot,
+    ],
+  },
+  {
+    id: 'new-root-named-barrel-after-invalidation',
+    title:
+      'edit and invalidateForFile of a leaf, a new root reaches it first ' +
+      'through a named re-export',
+    refs: [],
+    files: leafProject,
+    steps: [
+      coldBuild('leaf.ts'),
+      {
+        do: 'write',
+        files: editBehindBarrel("export { tone } from './leaf';\n"),
+      },
+      { do: 'invalidate', files: ['leaf.ts'] },
+      transformRoot('b.ts', {
+        css: { 'b.ts': ['background:red;'] },
+        prepared: ['b.ts', 'leaf.ts'],
+        evaluated: ['b.ts', 'barrel.ts', 'leaf.ts'],
+      }),
+      staleFirstRoot,
+    ],
+  },
+  {
+    id: 'new-root-star-barrel-after-edit',
+    title: 'edit of a leaf, a new root reaches it first through `export *`',
+    refs: [],
+    files: leafProject,
+    steps: [
+      coldBuild('leaf.ts'),
+      { do: 'write', files: editBehindStar },
+      transformRoot(
+        'b.ts',
+        {
+          css: { 'b.ts': ['background:blue;'] },
+          prepared: ['b.ts'],
+          evaluated: ['b.ts', 'barrel.ts', 'leaf.ts'],
+        },
+        lostEdit('The new root gets the previous value of the leaf.', {
+          css: { 'b.ts': ['background:red;'] },
+          prepared: ['b.ts', 'leaf.ts'],
+        })
+      ),
+      staleFirstRoot,
+    ],
+  },
+  {
+    id: 'new-root-star-barrel-after-invalidation',
+    title:
+      'edit and invalidateForFile of a leaf, a new root reaches it first ' +
+      'through `export *`',
+    refs: [],
+    files: leafProject,
+    steps: [
+      coldBuild('leaf.ts'),
+      { do: 'write', files: editBehindStar },
+      { do: 'invalidate', files: ['leaf.ts'] },
+      transformRoot('b.ts', {
+        css: { 'b.ts': ['background:red;'] },
+        prepared: ['b.ts', 'leaf.ts'],
+        evaluated: ['b.ts', 'barrel.ts', 'leaf.ts'],
+      }),
+      staleFirstRoot,
+    ],
+  },
+  {
+    id: 'new-root-incomplete-star-after-edit',
+    title:
+      'edit of a module, a new root reaches it first through an `export *` ' +
+      'chain that is not known in full',
+    refs: [],
+    files: incompleteStarProject,
+    steps: [
+      coldBuild('deep.ts', 'local.ts'),
+      { do: 'write', files: editBehindIncompleteStar },
+      transformRoot('b.ts', {
+        css: { 'b.ts': ['background:red;'] },
+        prepared: ['b.ts', 'barrel.ts', 'local.ts', 'mid.ts'],
+        evaluated: ['b.ts', 'barrel.ts', 'data.json', 'local.ts', 'mid.ts'],
+      }),
+      transformRoot('a.ts', firstRootRebuilt),
+    ],
+  },
+  {
+    id: 'new-root-incomplete-star-after-invalidation',
+    title:
+      'edit and invalidateForFile of a module, a new root reaches it first ' +
+      'through an `export *` chain that is not known in full',
+    refs: [],
+    files: incompleteStarProject,
+    steps: [
+      coldBuild('deep.ts', 'local.ts'),
+      { do: 'write', files: editBehindIncompleteStar },
+      { do: 'invalidate', files: ['local.ts'] },
+      transformRoot('b.ts', {
+        css: { 'b.ts': ['background:red;'] },
+        prepared: ['b.ts', 'barrel.ts', 'local.ts', 'mid.ts'],
+        evaluated: ['b.ts', 'barrel.ts', 'data.json', 'local.ts', 'mid.ts'],
+      }),
+      staleFirstRoot,
+    ],
+  },
+  {
+    id: 'first-root-while-new-root-waits-for-eval',
+    title:
+      'edit of a leaf, the first root is rebuilt while a new root behind ' +
+      '`export *` waits for eval',
+    refs: [],
+    files: leafProject,
+    steps: [
+      coldBuild('leaf.ts'),
+      { do: 'write', files: editBehindStar },
+      {
+        do: 'start',
+        id: 'b',
+        call: { file: 'b.ts' },
+        hold: { at: 'eval' },
+      },
+      {
+        do: 'transform',
+        calls: [{ file: 'a.ts' }],
+        note: 'includes the preparation of the held call up to the hold point',
+        expect: {
+          css: { 'a.ts': ['color:blue;'] },
+          prepared: ['b.ts'],
+          evaluated: [],
+        },
+        knownBug: lostEdit(
+          'The root that was built before the edit keeps the previous value.',
+          {
+            css: { 'a.ts': ['color:red;'] },
+            prepared: ['a.ts', 'b.ts', 'leaf.ts'],
+            evaluated: ['a.ts', 'leaf.ts'],
+          }
+        ),
+      },
+      { do: 'release', id: 'b' },
+      {
+        do: 'join',
+        expect: {
+          css: { b: ['background:blue;'] },
+          prepared: [],
+          evaluated: ['b.ts', 'barrel.ts', 'leaf.ts'],
+        },
+        knownBug: lostEdit(
+          'The new root gets the previous value of the leaf.',
+          { css: { b: ['background:red;'] } }
+        ),
+      },
+    ],
+  },
+  {
+    id: 'new-and-first-root-together-after-edit',
+    title:
+      'edit of a leaf, a new root behind `export *` and the first root in ' +
+      'parallel',
+    refs: [],
+    files: leafProject,
+    steps: [
+      coldBuild('leaf.ts'),
+      { do: 'write', files: editBehindStar },
+      {
+        do: 'transform',
+        calls: [{ file: 'b.ts' }, { file: 'a.ts' }],
+        expect: {
+          css: { 'b.ts': ['background:red;'], 'a.ts': ['color:red;'] },
+          prepared: ['a.ts', 'b.ts', 'leaf.ts'],
+          evaluated: ['a.ts', 'b.ts', 'barrel.ts', 'leaf.ts'],
+        },
+      },
+    ],
+  },
+];
+
+/** An edit that a root transformed for the first time reaches first. */
+export const newRootScenarios: FreshnessScenario[] =
+  scenarios.flatMap(withEachStrategy);
