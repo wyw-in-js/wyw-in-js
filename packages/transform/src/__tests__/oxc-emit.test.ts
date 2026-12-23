@@ -68,6 +68,20 @@ describe('stripTypesAndJsxWithOxc', () => {
     expect(result.code).toContain('_jsx("div"');
   });
 
+  it('lowers JSX in a .js file when the JS error does not name JSX', () => {
+    const result = stripTypesAndJsxWithOxc(
+      dedent`
+        export const list = (items) => (
+          <ul>{items.map((item) => <li key={item}>{item}</li>)}</ul>
+        );
+      `,
+      join(__dirname, 'source.js')
+    );
+
+    expect(result.code).toContain('react/jsx-runtime');
+    expect(result.code).toContain('_jsx("li"');
+  });
+
   it('keeps the JS dialect for a .js file without JSX', () => {
     const filename = join(__dirname, 'source.js');
     const code = dedent`

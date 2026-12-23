@@ -166,13 +166,18 @@ const getJsxFallbackFilename = (filename: string): string | null => {
 
 /**
  * Some bundlers pass .js files with JSX to WyW before a later JSX transform.
- * Such a file is read as JSX when the JS grammar rejects it on JSX syntax.
+ * Such a file is read as JSX when the JS grammar rejects it. Oxc does not
+ * always name JSX in that error, so any error leads to the retry.
  */
-export const needsJsxFallback = (
-  filename: string,
-  errorMessage: string
-): boolean =>
-  getJsxFallbackFilename(filename) !== null && errorMessage.includes('JSX');
+export const allowsJsxFallback = (filename: string): boolean =>
+  getJsxFallbackFilename(filename) !== null;
+
+/**
+ * If the JSX read fails too, its error replaces the JS one only when the JS
+ * grammar rejected JSX syntax. Other JS errors are reported as they are.
+ */
+export const isJsxSyntaxError = (errorMessage: string): boolean =>
+  errorMessage.includes('JSX');
 
 // The filename selects Oxc's language dialect independently of astType and
 // controls whether .js may fall back to JSX, so both semantics are part of the
@@ -324,11 +329,8 @@ const parseWithJsxFallback = (
   }
   let fatalError = parsed.errors.find((error) => error.severity === 'Error');
   let jsxFallback = false;
-  if (
-    fatalError &&
-    jsxFallbackFilename &&
-    needsJsxFallback(filename, fatalError.message)
-  ) {
+  if (fatalError && jsxFallbackFilename) {
+    const jsError = fatalError;
     jsxFallback = true;
     try {
       parsed = parseOxcSync(
@@ -344,6 +346,9 @@ const parseWithJsxFallback = (
       throw error;
     }
     fatalError = parsed.errors.find((error) => error.severity === 'Error');
+    if (fatalError && !isJsxSyntaxError(jsError.message)) {
+      fatalError = jsError;
+    }
   }
 
   if (fatalError) {
