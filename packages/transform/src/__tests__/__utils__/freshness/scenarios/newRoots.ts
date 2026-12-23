@@ -56,6 +56,20 @@ const coldBarrelBuild: Step = {
   },
 };
 
+/**
+ * mixed.ts has an export of its own, `size`, and re-exports `tone` of leaf.ts
+ * by name. a.ts reads `tone` from it, b.ts and the new root c.ts read `size`.
+ */
+const mixedModuleProject = {
+  'a.ts': firstRoot('tone', './mixed'),
+  'b.ts': firstRoot('size', './mixed'),
+  'mixed.ts': `${runtimeValue(
+    'size',
+    'green'
+  )}export { tone } from './leaf';\n`,
+  'leaf.ts': runtimeValue('tone', 'blue'),
+};
+
 const localModule = (size: string): string =>
   `${runtimeValue('size', size)}export * from './deep';\n`;
 
@@ -344,6 +358,72 @@ const scenarios: FreshnessScenario[] = [
         evaluated: ['b.ts', 'barrel.ts'],
       }),
       transformRoot('a.ts', firstRootRebuilt),
+    ],
+  },
+  {
+    id: 'new-root-own-export-of-mixed-module-after-edit',
+    title:
+      'edit of a leaf behind a module with a named re-export and an export ' +
+      'of its own, a new root imports only the own export first',
+    refs: [],
+    files: mixedModuleProject,
+    steps: [
+      transformRoot('a.ts', {
+        css: { 'a.ts': ['color:blue;'] },
+        prepared: ['a.ts', 'leaf.ts'],
+        evaluated: ['a.ts', 'leaf.ts', 'mixed.ts'],
+      }),
+      transformRoot('b.ts', {
+        css: { 'b.ts': ['color:green;'] },
+        prepared: ['b.ts', 'mixed.ts'],
+        evaluated: ['b.ts', 'mixed.ts'],
+      }),
+      {
+        do: 'write',
+        files: {
+          'leaf.ts': runtimeValue('tone', 'red'),
+          'c.ts': newRoot('size', './mixed'),
+        },
+      },
+      transformRoot('c.ts', {
+        css: { 'c.ts': ['background:green;'] },
+        prepared: ['c.ts', 'mixed.ts'],
+        evaluated: ['c.ts', 'mixed.ts'],
+      }),
+      {
+        do: 'transform',
+        calls: [{ file: 'a.ts' }],
+        expect: {
+          css: { 'a.ts': ['color:blue;'] },
+          prepared: [],
+          evaluated: [],
+        },
+        knownBug: {
+          impact: 'correctness',
+          description:
+            'mixed.ts was stored again for `size` alone and no longer names ' +
+            'leaf.ts as a dependency, so the edit does not reach a.ts.',
+          intended: {
+            css: { 'a.ts': ['color:red;'] },
+            prepared: ['a.ts', 'leaf.ts'],
+            evaluated: ['a.ts', 'leaf.ts', 'mixed.ts'],
+          },
+        },
+      },
+      {
+        do: 'transform',
+        calls: [{ file: 'a.ts' }],
+        expect: {
+          css: { 'a.ts': ['color:blue;'] },
+          prepared: [],
+          evaluated: [],
+        },
+        knownBug: {
+          impact: 'correctness',
+          description: 'A repeated transform does not notice the edit either.',
+          intended: { css: { 'a.ts': ['color:red;'] } },
+        },
+      },
     ],
   },
 ];

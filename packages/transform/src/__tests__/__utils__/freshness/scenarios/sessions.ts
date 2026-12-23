@@ -503,8 +503,7 @@ export const sessionScenarios: FreshnessScenario[] = [
         calls: [{ file: 'page.ts' }],
         note:
           'the disk matches what was read last, but page.ts and card.ts read ' +
-          'the previous bytes: after invalidateForFile the loader code is ' +
-          'still reported as a change',
+          'the previous bytes: the file changed since they were built',
         expect: {
           css: { 'page.ts': ['min-height:20px-card;'] },
           prepared: ['card.ts', 'page.ts'],
