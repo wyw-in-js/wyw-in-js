@@ -482,7 +482,7 @@ export const sessionScenarios: FreshnessScenario[] = [
       {
         do: 'transform',
         calls: [{ file: 'card2.ts' }],
-        note: 'records the new image.ts byte hash without a change version',
+        note: 'another importer reads the new bytes of image.ts first',
         expect: {
           css: { 'card2.ts': ['max-height:20px;'] },
           prepared: ['card2.ts', 'image.ts'],

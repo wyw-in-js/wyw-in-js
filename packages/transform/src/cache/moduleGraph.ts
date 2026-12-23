@@ -59,6 +59,7 @@ import { readFileStat, type FileStat } from './fileStat';
 import { joinEdges } from './joinEdges';
 import type { LoadedSources } from './loadedSource';
 import { ModuleGraphChanges, type SourceCheck } from './moduleGraphChanges';
+import { hashContent } from '../utils/contentHash';
 
 /** The public maps of a cache: the values of the facets of its nodes. */
 export interface GraphFacets<TEntrypoint extends IBaseCachedEntrypoint> {
@@ -490,6 +491,35 @@ export class ModuleGraph<
         // ignore
       }
     }
+  }
+
+  /**
+   * Makes sure the graph knows the disk bytes of `id` when a value derived from
+   * them is published. `textHash` is the hash of the text the value was built
+   * from, if the value has one. A publication keeps the fingerprint the graph
+   * already has, unless it brings a text of its own that differs from it: the
+   * file may have changed since it was read, and only a check of the file may
+   * accept other bytes, because it also gives the file a new generation. The
+   * value comes from the disk, so later disk bytes are news even if a loader
+   * delivered them first.
+   */
+  public recordDiskBaseline(id: RequestId, textHash?: string): void {
+    const knownHash = this.contentHashes.get(id)?.fs;
+    if (
+      knownHash !== undefined &&
+      (textHash === undefined || textHash === knownHash)
+    ) {
+      if (this.contentHashes.getPendingSynchronization(id)?.source === 'fs') {
+        this.contentHashes.deletePendingSynchronization(id);
+      }
+      return;
+    }
+
+    const hash =
+      textHash ??
+      hashDiskContent(this.cache.fileSystem(), id) ??
+      hashContent('');
+    this.recordContentHash(id, 'fs', hash, true);
   }
 
   /** Forgets the hashes and the loaded code of `id`. */

@@ -1,11 +1,6 @@
-import type {
-  FreshnessScenario,
-  KnownBug,
-  Step,
-  StepExpectation,
-} from '../types';
+import type { FreshnessScenario, Step, StepExpectation } from '../types';
 
-import { fromCache, runtimeValue, styled } from './sources';
+import { runtimeValue, styled } from './sources';
 
 /** The same scenario with both strategies that evaluate runtime values. */
 const withEachStrategy = (scenario: FreshnessScenario): FreshnessScenario[] =>
@@ -63,15 +58,10 @@ const editBehindIncompleteStar = {
   'b.ts': newRoot('size', './barrel'),
 };
 
-const transformRoot = (
-  file: string,
-  expect: StepExpectation,
-  knownBug?: KnownBug
-): Step => ({
+const transformRoot = (file: string, expect: StepExpectation): Step => ({
   do: 'transform',
   calls: [{ file }],
   expect,
-  ...(knownBug ? { knownBug } : {}),
 });
 
 const coldBuild = (...dependencies: string[]): Step =>
@@ -86,27 +76,6 @@ const firstRootRebuilt: StepExpectation = {
   prepared: ['a.ts'],
   evaluated: ['a.ts'],
 };
-
-const lostEdit = (
-  description: string,
-  intended: StepExpectation
-): KnownBug => ({
-  impact: 'correctness',
-  description:
-    `${description} The transform of the new root reads the edited file for ` +
-    'its list of exports and records these bytes as already known, so later ' +
-    'checks of the file find no change. Stale CSS.',
-  intended,
-});
-
-const staleFirstRoot: Step = transformRoot(
-  'a.ts',
-  { css: { 'a.ts': ['color:blue;'] }, ...fromCache },
-  lostEdit(
-    'The root that was built before the edit keeps the previous value.',
-    firstRootRebuilt
-  )
-);
 
 const scenarios: FreshnessScenario[] = [
   {
@@ -129,7 +98,7 @@ const scenarios: FreshnessScenario[] = [
         prepared: ['b.ts', 'leaf.ts'],
         evaluated: ['b.ts', 'leaf.ts'],
       }),
-      staleFirstRoot,
+      transformRoot('a.ts', firstRootRebuilt),
     ],
   },
   {
@@ -151,7 +120,7 @@ const scenarios: FreshnessScenario[] = [
         prepared: ['b.ts', 'leaf.ts'],
         evaluated: ['b.ts', 'barrel.ts', 'leaf.ts'],
       }),
-      staleFirstRoot,
+      transformRoot('a.ts', firstRootRebuilt),
     ],
   },
   {
@@ -162,19 +131,12 @@ const scenarios: FreshnessScenario[] = [
     steps: [
       coldBuild('leaf.ts'),
       { do: 'write', files: editBehindStar },
-      transformRoot(
-        'b.ts',
-        {
-          css: { 'b.ts': ['background:blue;'] },
-          prepared: ['b.ts'],
-          evaluated: ['b.ts', 'barrel.ts', 'leaf.ts'],
-        },
-        lostEdit('The new root gets the previous value of the leaf.', {
-          css: { 'b.ts': ['background:red;'] },
-          prepared: ['b.ts', 'leaf.ts'],
-        })
-      ),
-      staleFirstRoot,
+      transformRoot('b.ts', {
+        css: { 'b.ts': ['background:red;'] },
+        prepared: ['b.ts', 'leaf.ts'],
+        evaluated: ['b.ts', 'barrel.ts', 'leaf.ts'],
+      }),
+      transformRoot('a.ts', firstRootRebuilt),
     ],
   },
   {
@@ -193,7 +155,7 @@ const scenarios: FreshnessScenario[] = [
         prepared: ['b.ts', 'leaf.ts'],
         evaluated: ['b.ts', 'barrel.ts', 'leaf.ts'],
       }),
-      staleFirstRoot,
+      transformRoot('a.ts', firstRootRebuilt),
     ],
   },
   {
@@ -230,7 +192,7 @@ const scenarios: FreshnessScenario[] = [
         prepared: ['b.ts', 'barrel.ts', 'local.ts', 'mid.ts'],
         evaluated: ['b.ts', 'barrel.ts', 'data.json', 'local.ts', 'mid.ts'],
       }),
-      staleFirstRoot,
+      transformRoot('a.ts', firstRootRebuilt),
     ],
   },
   {
@@ -254,31 +216,19 @@ const scenarios: FreshnessScenario[] = [
         calls: [{ file: 'a.ts' }],
         note: 'includes the preparation of the held call up to the hold point',
         expect: {
-          css: { 'a.ts': ['color:blue;'] },
-          prepared: ['b.ts'],
-          evaluated: [],
+          css: { 'a.ts': ['color:red;'] },
+          prepared: ['a.ts', 'b.ts', 'leaf.ts'],
+          evaluated: ['a.ts', 'leaf.ts'],
         },
-        knownBug: lostEdit(
-          'The root that was built before the edit keeps the previous value.',
-          {
-            css: { 'a.ts': ['color:red;'] },
-            prepared: ['a.ts', 'b.ts', 'leaf.ts'],
-            evaluated: ['a.ts', 'leaf.ts'],
-          }
-        ),
       },
       { do: 'release', id: 'b' },
       {
         do: 'join',
         expect: {
-          css: { b: ['background:blue;'] },
+          css: { b: ['background:red;'] },
           prepared: [],
           evaluated: ['b.ts', 'barrel.ts', 'leaf.ts'],
         },
-        knownBug: lostEdit(
-          'The new root gets the previous value of the leaf.',
-          { css: { b: ['background:red;'] } }
-        ),
       },
     ],
   },
