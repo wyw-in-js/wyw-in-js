@@ -82,6 +82,28 @@ describe('stripTypesAndJsxWithOxc', () => {
     expect(result.code).toContain('_jsx("li"');
   });
 
+  it('reports the JS error of a .js file that is not valid JSX either', () => {
+    // Read as JSX, `<T>` is a tag, and the error is about its text.
+    expect(() =>
+      stripTypesAndJsxWithOxc(
+        'export const first = <T>(items) => items[0];',
+        join(__dirname, 'source.js')
+      )
+    ).toThrow(/^Unexpected token$/);
+  });
+
+  it('reports the JSX error of a .js file when the JS error names JSX', () => {
+    expect(() =>
+      stripTypesAndJsxWithOxc(
+        dedent`
+          export const view = <div />;
+          export const broken = ;
+        `,
+        join(__dirname, 'source.js')
+      )
+    ).toThrow(/^Unexpected token$/);
+  });
+
   it('keeps the JS dialect for a .js file without JSX', () => {
     const filename = join(__dirname, 'source.js');
     const code = dedent`

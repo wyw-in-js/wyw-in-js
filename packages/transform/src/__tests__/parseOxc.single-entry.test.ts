@@ -67,6 +67,27 @@ describe('single cached parse entry', () => {
     ]);
   });
 
+  it('reports the JS error of a .js file that is not valid JSX either', () => {
+    // Read as JSX, `<T>` is a tag, and the error is about its text.
+    expect(() =>
+      parseOxcCached(
+        '/project/single-entry-generic.js',
+        'export const first = <T>(items) => items[0];',
+        'module'
+      )
+    ).toThrow(/^Unexpected token$/);
+  });
+
+  it('reports the JSX error of a .js file when the JS error names JSX', () => {
+    expect(() =>
+      parseOxcCached(
+        '/project/single-entry-broken-jsx.js',
+        'export const view = <div />;\nexport const broken = ;',
+        'module'
+      )
+    ).toThrow(/^Unexpected token$/);
+  });
+
   it('serves every former direct-parse site from one parse of the content', async () => {
     const filename = '/project/single-entry-reuse.js';
     const code = "export const singleEntryReuse = 'shared';";
