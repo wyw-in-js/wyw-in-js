@@ -18,7 +18,11 @@ import type {
 } from 'oxc-parser';
 
 import { createOxcFileEdits } from './oxc/fileEdits';
-import { needsJsxFallback, parseOxcProgramCached } from './parseOxc';
+import {
+  allowsJsxFallback,
+  isJsxSyntaxError,
+  parseOxcProgramCached,
+} from './parseOxc';
 
 type SourceMap = {
   file?: string;
@@ -286,11 +290,17 @@ export const stripTypesAndJsxWithOxc = (
     });
 
   let result = strip(getLang(filename));
-  // The parser reads such a .js file as JSX (see needsJsxFallback); a .js
+  // The parser reads such a .js file as JSX (see allowsJsxFallback); a .js
   // file without JSX keeps the JS dialect, so its output does not change.
   const fatalError = result.errors.find((error) => error.severity === 'Error');
-  if (fatalError && needsJsxFallback(filename, fatalError.message)) {
-    result = strip('jsx');
+  if (fatalError && allowsJsxFallback(filename)) {
+    const jsxResult = strip('jsx');
+    if (
+      isJsxSyntaxError(fatalError.message) ||
+      !jsxResult.errors.some((error) => error.severity === 'Error')
+    ) {
+      result = jsxResult;
+    }
   }
 
   assertOxcSuccess(result.errors);

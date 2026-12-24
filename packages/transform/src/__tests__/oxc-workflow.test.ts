@@ -160,6 +160,34 @@ describe('explicit Oxc workflow', () => {
     expect(result.cssText).toContain('color: red');
   });
 
+  it('handles .js files whose JSX Oxc rejects without naming JSX', async () => {
+    const filename = join(__dirname, 'source-with-jsx-in-callback.js');
+    const result = await transformFile(
+      {
+        options: {
+          filename,
+          preprocessor: 'none',
+          root: __dirname,
+          pluginOptions: createPluginOptions(),
+        },
+      },
+      dedent`
+        import { css } from 'test-css-processor';
+
+        export const className = css\`
+          color: red;
+        \`;
+        export const list = (items) => (
+          <ul>{items.map((item) => <li key={item}>{item}</li>)}</ul>
+        );
+      `,
+      async () => null
+    );
+
+    expect(result.code).toContain('<li key={item}>{item}</li>');
+    expect(result.cssText).toContain('color: red');
+  });
+
   it('keeps JSX parsing restricted to .js compatibility fallback', async () => {
     const filename = join(__dirname, 'source-with-jsx.mjs');
     await expect(
