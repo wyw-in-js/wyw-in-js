@@ -112,6 +112,10 @@ const main = async () => {
     'fixtures/dangerous-controls/expected.css',
     'execute'
   );
+  await runFixture(
+    'fixtures/global-selectors/index.js',
+    'fixtures/global-selectors/expected.css'
+  );
   // A mock through the `#imports` of the importer's package takes effect. File
   // keys start with `./`, which a leading `**` does not match.
   await runFixture(

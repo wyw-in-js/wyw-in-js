@@ -1,0 +1,32 @@
+/* wyw-in-js:index_rqwx1j.wyw.css */
+.chip {
+  color: blue;
+}
+.chip:hover {
+  color: red;
+}
+.chip .icon {
+  opacity: 0.5;
+}
+.chip {
+  margin-left: 8px;
+}
+:dir(rtl) .chip {
+  margin-left: 0;
+  margin-right: 8px;
+}
+.tab::before {
+  content: none;
+}
+.dark .j1xinkj2 {
+  color: white;
+}
+.page-ready .panel {
+  display: none;
+}
+.light .j1xinkj2 {
+  color: black;
+}
+.light .j1xinkj2:hover {
+  color: gray;
+}
