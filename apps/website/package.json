@@ -26,6 +26,6 @@
     "deploy": "node ./scripts/sync-root-docs.cjs && next build --webpack && touch ./dist/.nojekyll",
     "lint": "eslint --ext .js,.ts .",
     "start": "node ./scripts/sync-root-docs.cjs && next dev --webpack",
-    "test": "bun test components/log-analyzer/__tests__"
+    "test": "bun test components"
   }
 }
