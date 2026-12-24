@@ -1,10 +1,18 @@
 {
-  "index": "Introduction",
+  "index": {
+    "title": "Home",
+    "display": "hidden"
+  },
+  "introduction": "Introduction",
+  "how-it-works": "How it works",
+  "how-to": "Guides",
+  "bundlers": "Bundlers",
+  "cli": "CLI",
+  "configuration": "Configuration",
+  "feature-flags": "Feature flags",
+  "troubleshooting": "Troubleshooting",
   "stability": "Stability",
   "migration": "Migration",
-  "troubleshooting": "Troubleshooting",
-  "how-it-works": "How it works?",
-  "how-to": "How to use",
-  "bundlers": "Supported bundlers",
-  "cli": "CLI"
+  "changelog": "Changelog",
+  "debug": "Debug"
 }

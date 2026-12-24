@@ -1,0 +1,12 @@
+{
+  "index": "Overview",
+  "vite": "Vite",
+  "webpack": "webpack",
+  "nextjs": "Next.js",
+  "rspack": "Rspack / Rsbuild",
+  "rollup": "Rollup",
+  "esbuild": "esbuild",
+  "bun": "Bun",
+  "parcel": "Parcel",
+  "svelte": "Svelte"
+}
