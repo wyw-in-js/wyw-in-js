@@ -13,6 +13,7 @@ import type {
 import { oxcShaker } from '../../shaker';
 import { collectOxcExportsAndImports } from '../../utils/collectOxcExportsAndImports';
 import { createOxcFileEdits } from '../../utils/oxc/fileEdits';
+import { getOxcExportTable } from '../../utils/oxcExportTable';
 import { parseOxcProgramCached } from '../../utils/parseOxc';
 import { analyzeOxcBarrelFile } from '../oxcBarrelManifest';
 import { Entrypoint } from '../Entrypoint';
@@ -1158,26 +1159,21 @@ function* rewriteExportAllDeclaration(
   analysisServices: Services,
   code: string,
   statement: ExportAllDeclaration,
-  dependencies: ResolvedDependencyMap
+  dependencies: ResolvedDependencyMap,
+  taken: Set<string>
 ): Generator<any, StatementRewriteResult, any> {
-  if (statement.exported) {
-    return {
-      generatedSources: [],
-      mode: 'unchanged',
-      statements: [code.slice(statement.start, statement.end)],
-    };
-  }
+  const unchanged: StatementRewriteResult = {
+    generatedSources: [],
+    mode: 'unchanged',
+    statements: [code.slice(statement.start, statement.end)],
+  };
 
   const dependency = getResolvedDependency(
     dependencies,
     statement.source.value
   );
-  if (!dependency?.resolved) {
-    return {
-      generatedSources: [],
-      mode: 'unchanged',
-      statements: [code.slice(statement.start, statement.end)],
-    };
+  if (statement.exported || !dependency?.resolved) {
+    return unchanged;
   }
 
   const manifest = yield* getOrBuildOxcBarrelManifest.call(
@@ -1186,17 +1182,13 @@ function* rewriteExportAllDeclaration(
     dependency.resolved
   );
   if (!isBarrelEntry(manifest) || !manifest.complete) {
-    return {
-      generatedSources: [],
-      mode: 'unchanged',
-      statements: [code.slice(statement.start, statement.end)],
-    };
+    return unchanged;
   }
 
   const optimized: RewrittenExportSpecifier[] = [];
   let hasUnrewritableExport = false;
   for (const [exported, binding] of Object.entries(manifest.exports)) {
-    if (exported === 'default' || binding.kind === 'blocked') {
+    if (taken.has(exported) || binding.kind === 'blocked') {
       continue;
     }
 
@@ -1230,11 +1222,7 @@ function* rewriteExportAllDeclaration(
   }
 
   if (hasUnrewritableExport) {
-    return {
-      generatedSources: [],
-      mode: 'unchanged',
-      statements: [code.slice(statement.start, statement.end)],
-    };
+    return unchanged;
   }
 
   if (optimized.length === 0) {
@@ -1252,6 +1240,12 @@ function* rewriteExportAllDeclaration(
       statements: [],
     };
   }
+
+  // These names are explicit in the rewritten text from here on, so a later
+  // star must not repeat them: the first star wins. If the stars bring
+  // different values, the name is ambiguous, and transform() still refuses it
+  // as Node does: it evaluates the module as written, not this text.
+  optimized.forEach(({ exported }) => taken.add(exported));
 
   this.services.eventEmitter.single({
     complete: true,
@@ -1281,6 +1275,10 @@ export function* rewriteOptimizedOxcBarrelImports(
   const analysisServices = analysisScope(this.services, this.cacheEpoch);
   const program = parseOxcProgramCached(filename, code, 'module');
   const edits = createOxcFileEdits(code);
+  // The names an expanded `export *` leaves out: `default` and the explicit
+  // exports of the module, wherever they stand in the file.
+  const { exports: ownExports } = getOxcExportTable(program);
+  const taken = new Set(['default', ...ownExports.keys()]);
   const generatedSources = new Set<string>();
   let optimizedCount = 0;
   const sourceModes = new Map<string, Exclude<RewriteMode, 'unchanged'>>();
@@ -1341,7 +1339,8 @@ export function* rewriteOptimizedOxcBarrelImports(
         analysisServices,
         code,
         statement,
-        dependencies
+        dependencies,
+        taken
       );
       if (
         rewritten.mode === 'unchanged' &&

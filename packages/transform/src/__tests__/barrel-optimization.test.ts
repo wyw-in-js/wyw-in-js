@@ -707,6 +707,63 @@ describe('barrel optimization', () => {
     }
   });
 
+  it('gives a name that two export-star barrels bring to the first of them', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'wyw-barrel-two-stars-')
+    );
+
+    try {
+      const leftFile = path.join(root, 'left.js');
+      const rightFile = path.join(root, 'right.js');
+      const consumerFile = path.join(root, 'consumer.js');
+
+      fs.writeFileSync(
+        leftFile,
+        `export const shared = 'left';\nexport const left = 1;\n`
+      );
+      fs.writeFileSync(
+        rightFile,
+        `export const shared = 'right';\nexport const right = 2;\n`
+      );
+      fs.writeFileSync(
+        path.join(root, 'left-barrel.js'),
+        `export * from './left';\n`
+      );
+      fs.writeFileSync(
+        path.join(root, 'right-barrel.js'),
+        `export * from './right';\n`
+      );
+      fs.writeFileSync(
+        consumerFile,
+        `export * from './left-barrel';\nexport * from './right-barrel';\n`
+      );
+
+      const entrypoint = await runEntrypoint(
+        root,
+        consumerFile,
+        new TransformCacheCollection(),
+        createRecorder().eventEmitter
+      );
+
+      // Every leaf in order, followed by the names re-exported from it.
+      const reexports = Array.from(
+        entrypoint.transformedCode.matchAll(
+          /require\("([^"]+)"\)|defineProperty\(exports, "(?!__esModule")(\w+)"/g
+        ),
+        ([, source, exported]) => source ?? exported
+      );
+      expect(reexports).toEqual([
+        leftFile,
+        'shared',
+        'left',
+        rightFile,
+        'right',
+      ]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('invalidates cached barrel manifests when a leaf behind export-star changes', async () => {
     const root = fs.mkdtempSync(
       path.join(os.tmpdir(), 'wyw-barrel-leaf-cache-')
