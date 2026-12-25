@@ -11,6 +11,7 @@ import prettier from 'prettier';
 
 import { assertPersistentCacheConfigFile } from './persistent-cache-config-file.mjs';
 import { assertSourceMaps } from './sourcemaps.mjs';
+import { assertTypeImportCss } from './type-import-css.mjs';
 import { assertWatchImporterFirst } from './watch-importer-first.mjs';
 import { assertWatchLoaderOutput } from './watch-loader-output.mjs';
 import { assertWatchTransitiveDependency } from './watch-transitive-dependency.mjs';
@@ -449,6 +450,7 @@ const main = async () => {
   await assertFixture();
 
   await assertPosixBackslashPath();
+  await assertTypeImportCss(PKG_DIR, bundler, bundlerName);
   await assertPersistentCache();
   await assertPersistentCacheConfig();
   await assertRspackParallelLoader();
@@ -474,6 +476,8 @@ const run = process.argv.includes('--sourcemaps-only')
   ? () => assertWatchTransitiveDependency(PKG_DIR, bundler, bundlerName)
   : process.argv.includes('--watch-loader-output-only')
   ? () => assertWatchLoaderOutput(PKG_DIR, bundler, bundlerName)
+  : process.argv.includes('--type-import-css-only')
+  ? () => assertTypeImportCss(PKG_DIR, bundler, bundlerName)
   : main;
 
 run().then(
