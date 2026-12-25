@@ -21,11 +21,11 @@ import type {
   StaticRejectionDetail,
   UnresolvedValueDetail,
 } from './environment';
+import { keepClassImports } from './keepClassImports';
 import {
   collectWYWMetaExtendsHelperNames,
   createSameFileStaticWYWMetaHelperResolver,
 } from './processorStaticModel';
-import { resolveExecuteOxcSideEffectProvenance } from './resolveExecuteOxcSideEffectProvenance';
 import { runtimeCallbackPlaceholder } from './staticExpression';
 import { createStaticExportMemo } from './types';
 import type { StaticExportResult } from './types';
@@ -61,8 +61,12 @@ export function* resolveStaticOxcPreevalValues(
   const evalStrategy = getEvalStrategy(this.services.options.pluginOptions);
   if (evalStrategy === 'execute') {
     finalizeEvaltimeReplacements();
-    candidates = preevalResult.staticValueCandidates ?? candidates;
-    yield* resolveExecuteOxcSideEffectProvenance(this, candidates, filename);
+    yield* keepClassImports(
+      this,
+      filename,
+      preevalResult.dependencyNames ?? [],
+      createStaticExportMemo()
+    );
 
     return false;
   }
@@ -343,7 +347,22 @@ export function* resolveStaticOxcPreevalValues(
   refreshStaticMetadataHelpers();
   yield* resolveCandidatePass(this);
 
+  preevalResult.staticImportLocals = [...staticImportLocals];
+  preevalResult.staticSideEffectImportLocals = [...sideEffectImportLocals];
+
   const dependencyNames = resolvedDependencyNames();
+  if (!staticOnly && dependencyNames.length > 0) {
+    yield* keepClassImports(
+      this,
+      filename,
+      // A callback is not evaluated, so the files it reads stay unread.
+      [...evalDependencyNames].filter(
+        (name) => !runtimeOnlyCandidateNames.has(name)
+      ),
+      memo
+    );
+  }
+
   if (
     !changed &&
     (!hasKnownStaticCandidate || preevalResult.staticValuesApplied)
@@ -397,8 +416,6 @@ export function* resolveStaticOxcPreevalValues(
     staticExtendsHelperValues,
     sideEffectImportLocals
   );
-  preevalResult.staticImportLocals = [...staticImportLocals];
-  preevalResult.staticSideEffectImportLocals = [...sideEffectImportLocals];
 
   for (const dependency of staticDependencies) {
     const strippedDependency = stripQueryAndHash(dependency);
