@@ -4,6 +4,7 @@ import type { ImportDeclaration, Node, Program } from 'oxc-parser';
 
 import { getOxcNodeChildren } from '../../../utils/oxc/ast';
 import { applyOxcEdits, type OxcEdit } from '../../../utils/oxc/fileEdits';
+import { keepStatementsSeparate } from '../../../utils/oxc/statementSeparators';
 import { getOxcExportTable } from '../../../utils/oxcExportTable';
 import { parseProgram } from './environment';
 import { unwrapExpression } from './staticExpression';
@@ -372,10 +373,13 @@ export const removeUnusedStaticImports = (
     ranges.sort((a, b) => a.start - b.start);
   }
 
-  return applyOxcEdits(code, [
-    ...ranges.map((range) => ({ ...range, value: '' })),
-    ...replacements,
-  ]);
+  return applyOxcEdits(
+    code,
+    keepStatementsSeparate(code, program, [
+      ...ranges.map((range) => ({ ...range, value: '' })),
+      ...replacements,
+    ])
+  );
 };
 
 export const replaceStaticWYWMetaExtendsHelpers = (
