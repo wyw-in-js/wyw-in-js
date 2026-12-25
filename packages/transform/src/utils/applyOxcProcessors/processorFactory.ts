@@ -24,6 +24,35 @@ let didWarnSkipSymbolMismatch = false;
 export const isReplacementPure = (replacement: ProcessorExpression): boolean =>
   replacement.type === 'CallExpression';
 
+// An object literal at the start of a statement or of the body of an arrow
+// function would be read as a block.
+const keepObjectLiteral = (
+  replacementCode: string,
+  { start }: Expression,
+  ancestors: Node[]
+): string => {
+  if (!replacementCode.startsWith('{')) {
+    return replacementCode;
+  }
+
+  if (
+    ancestors.some(
+      (node) =>
+        node.type === 'ArrowFunctionExpression' && node.body.start === start
+    )
+  ) {
+    return `(${replacementCode})`;
+  }
+
+  // Parentheses here would call the value of the line before when that line
+  // has no semicolon.
+  return ancestors.some(
+    (node) => node.type === 'ExpressionStatement' && node.start === start
+  )
+    ? `0, ${replacementCode}`
+    : replacementCode;
+};
+
 export const createProcessor = (
   definedProcessor: DefinedProcessor,
   params: Params,
@@ -58,7 +87,11 @@ export const createProcessor = (
   ) => {
     const next =
       typeof replacement === 'function' ? replacement(target) : replacement;
-    const replacementCode = expressionToCode(next);
+    const replacementCode = keepObjectLiteral(
+      expressionToCode(next),
+      replacementTarget,
+      ancestors
+    );
     replacements.push({
       start: replacementTarget.start,
       end: replacementTarget.end,
