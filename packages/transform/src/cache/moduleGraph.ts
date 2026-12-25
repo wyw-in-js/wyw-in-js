@@ -155,6 +155,12 @@ export class ModuleGraph<
   /** The generation of each file: the clock at its last change. */
   private readonly changedFiles = new Map<DiskPath, number>();
 
+  /** The latest change of or below each node that was known at its eviction. */
+  private readonly changedClosures = new Map<RequestId, number>();
+
+  /** The entrypoint edges of each node that `invalidateForFile` evicted. */
+  private readonly lostEdges = new Map<RequestId, FacetRecord>();
+
   private readonly contentHashes = new ContentHashes();
 
   private readonly entrypointGenerations = new EntrypointGenerations();
@@ -310,6 +316,37 @@ export class ModuleGraph<
     return this.changedFiles.get(path);
   }
 
+  /** The node `id` loses its entries; readers must know of `generation`. */
+  public recordClosureChange(id: RequestId, generation: number): void {
+    this.changedClosures.set(
+      id,
+      Math.max(generation, this.changedClosures.get(id) ?? 0)
+    );
+  }
+
+  /**
+   * The latest change that readers of the node `key` of `id` have to know of:
+   * of its own file, or below it when it lost its entries. What is published
+   * for `id` later may read fewer files, so its edges no longer lead older
+   * readers to the change. An invalidation changed nothing: it counts while the
+   * node lacks an edge that it had before.
+   */
+  public changedForReaders(id: RequestId, key: CacheKey): number {
+    const lost = this.lostEdges.get(id);
+    const edges = lost && this.edgesOf(key);
+    const lacksEdge =
+      lost !== undefined &&
+      [...lost.edges].some(([dependency, kind]) => {
+        const current = edges?.get(dependency);
+        return current !== 'output' && current !== kind;
+      });
+    return Math.max(
+      this.changedAt(toDiskPath(id)) ?? 0,
+      this.changedClosures.get(id) ?? 0,
+      lacksEdge ? lost.generation : 0
+    );
+  }
+
   /** Whether `invalidateForFile` was called for the file of `id`. */
   public isExplicit(id: RequestId): boolean {
     return this.invalidations.isExplicit(id);
@@ -403,6 +440,16 @@ export class ModuleGraph<
    */
   public invalidateFile(id: RequestId, salt: string | null): void {
     const requests = this.fileChanged(toDiskPath(id), 'explicit', salt);
+    requests.forEach((request) => {
+      const key = toCacheKey(request, salt);
+      // Only these survive the eviction: any other would count as lost at once.
+      const edges = this.entrypointEdgesOf(key);
+      if (!edges?.size) return;
+      // An earlier loss that still counts keeps its generation.
+      this.recordClosureChange(request, this.changedForReaders(request, key));
+      this.clock += 1;
+      this.lostEdges.set(request, { edges, generation: this.clock });
+    });
     new Set([id, ...requests]).forEach((request) => {
       this.changes.evictEntries(request);
     });
@@ -560,6 +607,8 @@ export class ModuleGraph<
     this.fileStats.clear();
     this.invalidations.clear();
     this.changedFiles.clear();
+    this.changedClosures.clear();
+    this.lostEdges.clear();
   }
 
   /** The keys of the facets moved under a key salt. */

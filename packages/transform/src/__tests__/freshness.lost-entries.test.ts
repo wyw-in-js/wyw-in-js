@@ -79,168 +79,100 @@ const edit = (name: 'a' | 'b', width: number): Step => ({
   files: { [`${name}.ts`]: valueOf(name, width) },
 });
 
-/** The CSS of `file` stays stale and nothing is rebuilt. */
-const stale = (
-  file: string,
-  css: string,
-  intended: StepExpectation & { css: Record<string, string[]> },
-  description: string
-): Step => ({
-  ...build(file, css, fromCache),
-  knownBug: { impact: 'correctness', description, intended },
-});
-
-const readsAIntended = {
-  css: { 'readsA.ts': ['width:2px;'] },
-  ...rebuiltReadsA,
-};
-
 const invalidateShared: Step = { do: 'invalidate', files: ['shared.ts'] };
 
-const scenariosFor = (
-  strategy: 'execute' | 'hybrid'
-): Pick<FreshnessScenario, 'files' | 'id' | 'steps' | 'title'>[] => [
-  {
-    id: 'lost-by-a-change-below',
-    title: 'a file below the module changed, a reader of the rest comes first',
-    files: mixed,
-    steps: [
-      build('readsA.ts', 'width:1px;'),
-      build('readsB.ts', 'height:1px;'),
-      edit('a', 2),
-      build('readsB.ts', 'height:1px;'),
-      stale(
-        'readsA.ts',
-        'width:1px;',
-        readsAIntended,
-        'shared.ts was stored again for `b` alone, without its import of a.ts.'
-      ),
-      stale(
-        'readsA.ts',
-        'width:1px;',
-        { css: { 'readsA.ts': ['width:2px;'] }, ...fromCache },
-        'A repeated transform does not notice the edit either.'
-      ),
-    ],
-  },
-  {
-    id: 'lost-by-invalidation',
-    title: 'invalidateForFile of the module, then an edit below it',
-    files: mixed,
-    steps: [
-      build('readsA.ts', 'width:1px;'),
-      invalidateShared,
-      build('readsB.ts', 'height:1px;'),
-      edit('a', 2),
-      stale(
-        'readsA.ts',
-        'width:1px;',
-        readsAIntended,
-        'shared.ts was stored again for `b` alone before the edit.'
-      ),
-    ],
-  },
-  {
-    id: 'lost-by-invalidation-twice',
-    title: 'a second invalidateForFile, when fewer imports are left to lose',
-    files: mixed,
-    steps: [
-      build('readsA.ts', 'width:1px;'),
-      invalidateShared,
-      build('readsB.ts', 'height:1px;'),
-      invalidateShared,
-      build('readsB.ts', 'height:1px;', fromCache),
-      edit('a', 2),
-      stale(
-        'readsA.ts',
-        'width:1px;',
-        readsAIntended,
-        'shared.ts was stored again for `b` alone before the edit.'
-      ),
-    ],
-  },
-  {
-    id: 'lost-by-a-change-below-then-by-invalidation',
-    title:
-      'an edit below the module, then one more and invalidateForFile of it',
-    files,
-    steps: [
-      build('readsBOfOther.ts', 'top:1px;'),
-      // The change recorded for this edit must not hide the later loss.
-      edit('a', 2),
-      build('readsTop.ts', 'margin:2px 1px;'),
-      edit('a', 3),
-      invalidateShared,
-      {
-        do: 'transform',
-        calls: [{ file: 'readsTop.ts' }],
-        expect: {
-          css: { 'readsTop.ts': ['margin:3px 1px;'] },
-          prepared: ['a.ts', 'c.ts', 'readsTop.ts', 'top.ts'],
-          evaluated: ['a.ts', 'c.ts', 'readsTop.ts', 'shared.ts', 'top.ts'],
-          reset: 'recovery',
+const scenarios: Pick<FreshnessScenario, 'files' | 'id' | 'steps' | 'title'>[] =
+  [
+    {
+      id: 'lost-by-a-change-below',
+      title:
+        'a file below the module changed, a reader of the rest comes first',
+      files: mixed,
+      steps: [
+        build('readsA.ts', 'width:1px;'),
+        build('readsB.ts', 'height:1px;'),
+        edit('a', 2),
+        build('readsB.ts', 'height:1px;'),
+        build('readsA.ts', 'width:2px;', rebuiltReadsA),
+        build('readsA.ts', 'width:2px;', fromCache),
+      ],
+    },
+    {
+      id: 'lost-by-invalidation',
+      title: 'invalidateForFile of the module, then an edit below it',
+      files: mixed,
+      steps: [
+        build('readsA.ts', 'width:1px;'),
+        invalidateShared,
+        build('readsB.ts', 'height:1px;'),
+        edit('a', 2),
+        build('readsA.ts', 'width:2px;', rebuiltReadsA),
+      ],
+    },
+    {
+      id: 'lost-by-invalidation-twice',
+      title: 'a second invalidateForFile, when fewer imports are left to lose',
+      files: mixed,
+      steps: [
+        build('readsA.ts', 'width:1px;'),
+        invalidateShared,
+        build('readsB.ts', 'height:1px;'),
+        invalidateShared,
+        build('readsB.ts', 'height:1px;', fromCache),
+        edit('a', 2),
+        build('readsA.ts', 'width:2px;', rebuiltReadsA),
+      ],
+    },
+    {
+      id: 'lost-by-a-change-below-then-by-invalidation',
+      title:
+        'an edit below the module, then one more and invalidateForFile of it',
+      files,
+      steps: [
+        build('readsBOfOther.ts', 'top:1px;'),
+        // The change recorded for this edit must not hide the later loss.
+        edit('a', 2),
+        build('readsTop.ts', 'margin:2px 1px;'),
+        edit('a', 3),
+        invalidateShared,
+        build('readsTop.ts', 'margin:3px 1px;', rebuiltReadsTop),
+      ],
+    },
+    {
+      id: 'lost-by-invalidation-after-an-own-change',
+      title:
+        'an edit of the module, then an edit below it and invalidateForFile',
+      files,
+      steps: [
+        build('readsBOfOther.ts', 'top:1px;'),
+        {
+          do: 'write',
+          files: { 'shared.ts': `${files['shared.ts']}// edited\n` },
         },
-        knownBug: {
-          impact: 'performance',
-          description:
-            'What shared.ts reads is not known after the invalidation, so ' +
-            'the whole cache is dropped to get the right CSS.',
-          intended: { ...rebuiltReadsTop, reset: 'none' },
-        },
-      },
-    ],
-  },
-  {
-    id: 'lost-by-invalidation-after-an-own-change',
-    title: 'an edit of the module, then an edit below it and invalidateForFile',
-    files,
-    steps: [
-      build('readsBOfOther.ts', 'top:1px;'),
-      {
-        do: 'write',
-        files: { 'shared.ts': `${files['shared.ts']}// edited\n` },
-      },
-      build('readsTop.ts', 'margin:1px 1px;'),
-      edit('a', 2),
-      invalidateShared,
-      strategy === 'hybrid'
-        ? build('readsTop.ts', 'margin:2px 1px;', rebuiltReadsTop)
-        : {
-            ...build('readsTop.ts', 'margin:1px 1px;', {
-              prepared: rebuiltReadsTop.prepared,
-              evaluated: ['readsTop.ts'],
-            }),
-            knownBug: {
-              impact: 'correctness',
-              description:
-                'shared.ts has no known dependencies after the invalidation, so ' +
-                'its old value is used again.',
-              intended: {
-                css: { 'readsTop.ts': ['margin:2px 1px;'] },
-                ...rebuiltReadsTop,
-              },
-            },
-          },
-    ],
-  },
-  {
-    id: 'nothing-lost-by-invalidation',
-    title: 'invalidateForFile of a module whose re-exports nobody reads',
-    files: withOwnValue,
-    steps: [
-      build('readsOwn.ts', 'left:1px;'),
-      invalidateShared,
-      build('readsOwn.ts', 'left:1px;', fromCache),
-      invalidateShared,
-      build('readsOwn.ts', 'left:1px;', fromCache),
-    ],
-  },
-];
+        build('readsTop.ts', 'margin:1px 1px;'),
+        edit('a', 2),
+        invalidateShared,
+        build('readsTop.ts', 'margin:2px 1px;', rebuiltReadsTop),
+      ],
+    },
+    {
+      id: 'nothing-lost-by-invalidation',
+      title: 'invalidateForFile of a module whose re-exports nobody reads',
+      files: withOwnValue,
+      steps: [
+        build('readsOwn.ts', 'left:1px;'),
+        invalidateShared,
+        build('readsOwn.ts', 'left:1px;', fromCache),
+        invalidateShared,
+        build('readsOwn.ts', 'left:1px;', fromCache),
+      ],
+    },
+  ];
 
 describe.each(['hybrid', 'execute'] as const)(
   'freshness of the readers of a module that lost its entries, eval: %s',
   (strategy) => {
-    it.each(scenariosFor(strategy))(
+    it.each(scenarios)(
       '$id: $title',
       async (scenario) => {
         await expectScenario({

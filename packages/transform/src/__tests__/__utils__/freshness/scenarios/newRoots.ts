@@ -390,40 +390,16 @@ const scenarios: FreshnessScenario[] = [
         prepared: ['c.ts', 'mixed.ts'],
         evaluated: ['c.ts', 'mixed.ts'],
       }),
-      {
-        do: 'transform',
-        calls: [{ file: 'a.ts' }],
-        expect: {
-          css: { 'a.ts': ['color:blue;'] },
-          prepared: [],
-          evaluated: [],
-        },
-        knownBug: {
-          impact: 'correctness',
-          description:
-            'mixed.ts was stored again for `size` alone and no longer names ' +
-            'leaf.ts as a dependency, so the edit does not reach a.ts.',
-          intended: {
-            css: { 'a.ts': ['color:red;'] },
-            prepared: ['a.ts', 'leaf.ts'],
-            evaluated: ['a.ts', 'leaf.ts', 'mixed.ts'],
-          },
-        },
-      },
-      {
-        do: 'transform',
-        calls: [{ file: 'a.ts' }],
-        expect: {
-          css: { 'a.ts': ['color:blue;'] },
-          prepared: [],
-          evaluated: [],
-        },
-        knownBug: {
-          impact: 'correctness',
-          description: 'A repeated transform does not notice the edit either.',
-          intended: { css: { 'a.ts': ['color:red;'] } },
-        },
-      },
+      transformRoot('a.ts', {
+        css: { 'a.ts': ['color:red;'] },
+        prepared: ['a.ts', 'leaf.ts'],
+        evaluated: ['a.ts', 'leaf.ts', 'mixed.ts'],
+      }),
+      transformRoot('a.ts', {
+        css: { 'a.ts': ['color:red;'] },
+        prepared: [],
+        evaluated: [],
+      }),
     ],
   },
 ];
