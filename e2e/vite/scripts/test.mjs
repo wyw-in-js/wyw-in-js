@@ -11,6 +11,7 @@ import { build } from 'vite';
 import wyw from '@wyw-in-js/vite';
 
 import { assertLoadedCode } from './loaded-code.mjs';
+import { assertSplitModulesBuild } from './split-modules.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -870,6 +871,9 @@ const main = async () => {
 
   console.log(colors.blue('Running case:'), 'loadedCode');
   await assertLoadedCode(PKG_DIR);
+
+  console.log(colors.blue('Running case:'), 'splitModules');
+  await assertSplitModulesBuild(PKG_DIR);
 
   const preserveModulesCases = [
     {
