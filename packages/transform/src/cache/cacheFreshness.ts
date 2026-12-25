@@ -1,6 +1,5 @@
 import { asCacheKey, toDiskPath, toRequestId, type CacheKey } from './cacheKey';
 import type { TransformCacheEpoch } from './cacheLifecycle';
-import { hashDiskContent } from './diskContent';
 import type { CacheFileSystem } from './fileSystem';
 import type { LoadedSources } from './loadedSource';
 import { ModuleGraph, type GraphFacets } from './moduleGraph';
@@ -160,39 +159,32 @@ export abstract class CacheFreshness<
         this.graph.generation()
       );
     }
+    const id = toRequestId(key);
     if (value && typeof value === 'object' && 'initialCode' in value) {
-      const entrypoint = value as {
+      const { initialCode, originalCode } = value as {
         initialCode?: unknown;
         originalCode?: unknown;
       };
-      const isLoaded = typeof entrypoint.initialCode === 'string';
-      const source = isLoaded ? 'loaded' : 'fs';
-      let resolvedCode: string | undefined;
-      if (isLoaded) {
-        resolvedCode = entrypoint.initialCode as string;
-      } else if (typeof entrypoint.originalCode === 'string') {
-        resolvedCode = entrypoint.originalCode;
-      }
-
-      if (typeof resolvedCode === 'string') {
+      if (typeof initialCode === 'string') {
         this.graph.recordContentHash(
-          toRequestId(key),
-          source,
-          hashContent(resolvedCode),
+          id,
+          'loaded',
+          hashContent(initialCode),
           true,
-          resolvedCode
+          initialCode
         );
         return;
       }
 
-      const diskHash = hashDiskContent(this.fileSystem, key) ?? hashContent('');
-      this.graph.recordContentHash(toRequestId(key), source, diskHash, true);
+      this.graph.recordDiskBaseline(
+        id,
+        typeof originalCode === 'string' ? hashContent(originalCode) : undefined
+      );
       return;
     }
 
     if (cacheName === 'barrelManifests' || cacheName === 'exports') {
-      const diskHash = hashDiskContent(this.fileSystem, key) ?? hashContent('');
-      this.graph.recordContentHash(toRequestId(key), 'fs', diskHash, true);
+      this.graph.recordDiskBaseline(id);
     }
   }
 

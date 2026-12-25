@@ -12,6 +12,7 @@ import prettier from 'prettier';
 import { assertPersistentCacheConfigFile } from './persistent-cache-config-file.mjs';
 import { assertSourceMaps } from './sourcemaps.mjs';
 import { assertTypeImportCss } from './type-import-css.mjs';
+import { assertWatchAddedImporter } from './watch-added-importer.mjs';
 import { assertWatchImporterFirst } from './watch-importer-first.mjs';
 import { assertWatchLoaderOutput } from './watch-loader-output.mjs';
 import { assertWatchTransitiveDependency } from './watch-transitive-dependency.mjs';
@@ -458,6 +459,7 @@ const main = async () => {
   await assertWatchUpdates();
   await assertWatchImporterFirst(PKG_DIR, bundler, bundlerName);
   await assertWatchTransitiveDependency(PKG_DIR, bundler, bundlerName);
+  await assertWatchAddedImporter(PKG_DIR, bundler, bundlerName);
   await assertWatchLoaderOutput(PKG_DIR, bundler, bundlerName);
   await assertSourceMaps(PKG_DIR, useRspack);
 };
@@ -474,6 +476,8 @@ const run = process.argv.includes('--sourcemaps-only')
   ? () => assertWatchImporterFirst(PKG_DIR, bundler, bundlerName)
   : process.argv.includes('--watch-transitive-dependency-only')
   ? () => assertWatchTransitiveDependency(PKG_DIR, bundler, bundlerName)
+  : process.argv.includes('--watch-added-importer-only')
+  ? () => assertWatchAddedImporter(PKG_DIR, bundler, bundlerName)
   : process.argv.includes('--watch-loader-output-only')
   ? () => assertWatchLoaderOutput(PKG_DIR, bundler, bundlerName)
   : process.argv.includes('--type-import-css-only')
