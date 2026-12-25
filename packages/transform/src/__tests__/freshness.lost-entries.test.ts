@@ -42,6 +42,7 @@ const files = {
     ["import { a, c } from './top';"],
     'margin: ${a} ${c};'
   ),
+  'readsCOfTop.ts': styled(["import { c } from './top';"], 'right: ${c};'),
 };
 
 /** `shared.ts` with code of its own, which keeps the imports of its readers. */
@@ -55,6 +56,14 @@ const withOwnValue = {
   ...files,
   'shared.ts': `${files['shared.ts']}${valueOf('own', 1)}`,
   'readsOwn.ts': styled(["import { own } from './shared';"], 'left: ${own};'),
+};
+
+/** `shared.ts` and `top.ts` only re-export, `shared.ts` through `export *`. */
+const onlyReexports = {
+  ...files,
+  'shared.ts': "export * from './a';\nexport * from './b';\n",
+  'top.ts': "export { a } from './shared';\nexport { c } from './c';\n",
+  'readsAOfTop.ts': styled(["import { a } from './top';"], 'bottom: ${a};'),
 };
 
 const build = (file: string, css: string, work?: StepExpectation): Step => ({
@@ -153,6 +162,34 @@ const scenarios: Pick<FreshnessScenario, 'files' | 'id' | 'steps' | 'title'>[] =
         edit('a', 2),
         invalidateShared,
         build('readsTop.ts', 'margin:2px 1px;', rebuiltReadsTop),
+      ],
+    },
+    {
+      id: 'lost-at-two-levels-by-a-change-below',
+      title:
+        'an edit two levels below, a reader of the rest of the upper module ' +
+        'comes first',
+      files,
+      steps: [
+        build('readsTop.ts', 'margin:1px 1px;'),
+        edit('a', 2),
+        // Publishes top.ts again, without an edge to shared.ts.
+        build('readsCOfTop.ts', 'right:1px;'),
+        build('readsTop.ts', 'margin:2px 1px;'),
+      ],
+    },
+    {
+      id: 'changed-below-a-module-known-by-its-exports',
+      title: 'an edit two levels below, then a new reader of the upper module',
+      files: onlyReexports,
+      steps: [
+        build('readsTop.ts', 'margin:1px 1px;'),
+        // The repeated build resets the cache, a known bug (see barrels.ts).
+        // After it only the export list of top.ts is kept, without its entry.
+        build('readsTop.ts', 'margin:1px 1px;', { reset: 'recovery' }),
+        build('readsB.ts', 'height:1px;'),
+        edit('a', 2),
+        build('readsAOfTop.ts', 'bottom:2px;'),
       ],
     },
     {
