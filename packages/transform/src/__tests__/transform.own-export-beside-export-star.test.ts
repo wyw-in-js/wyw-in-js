@@ -40,6 +40,10 @@ const project = (files: Files) => {
     { prefix: 'wyw-own-export-star-' }
   );
   const cache = new TransformCacheCollection();
+  const write = (changed: Files) =>
+    Object.entries(changed).forEach(([name, code]) =>
+      fs.writeFileSync(file(name), code)
+    );
 
   return {
     dispose: () => {
@@ -103,6 +107,7 @@ const project = (files: Files) => {
         ),
       };
     },
+    write,
   };
 };
 
@@ -131,9 +136,113 @@ interface Shape {
   expected: Record<string, string>;
   extension?: 'ts';
   files: Files;
+  /** What to append to an export to get its value: a call or a member. */
+  suffixes?: Record<string, string>;
 }
 
 const leaf = value('p', 2) + value('r', 3);
+const barrel = { 'leaf.js': leaf, 'barrel.js': star('./leaf.js') };
+const twoSources = {
+  'left.js': value('p', 4) + value('r', 3),
+  'right.js': value('p', 5) + value('s', 6),
+  'left-barrel.js': star('./left.js'),
+  'right-barrel.js': star('./right.js'),
+};
+/** Keeps a module that only re-exports from being a barrel itself. */
+const sideEffect = 'globalThis.ownExportBesideStar = true;\n';
+
+const collisions: Record<string, Shape> = {
+  'an own const over a barrel of `export *`': {
+    files: { ...barrel, 'm.js': value('p', 1) + star('./barrel.js') },
+    expected: { p: '1px', r: '3px' },
+  },
+  'an own const written after the `export *`': {
+    files: { ...barrel, 'm.js': star('./barrel.js') + value('p', 1) },
+    expected: { p: '1px', r: '3px' },
+  },
+  'an own const over a chain of two barrels': {
+    files: {
+      ...barrel,
+      'outer.js': star('./barrel.js'),
+      'm.js': value('p', 1) + star('./outer.js'),
+    },
+    expected: { p: '1px', r: '3px' },
+  },
+  'an own const over a barrel of named re-exports': {
+    files: {
+      'leaf.js': leaf,
+      'barrel.js': "export { p, r } from './leaf.js';\n",
+      'm.js': value('p', 1) + star('./barrel.js'),
+    },
+    expected: { p: '1px', r: '3px' },
+  },
+  'an own function': {
+    files: {
+      ...barrel,
+      'm.js': `export function p() { return ['1px'].join(''); }\n${star(
+        './barrel.js'
+      )}`,
+    },
+    expected: { p: '1px', r: '3px' },
+    suffixes: { p: '()' },
+  },
+  'an own class': {
+    files: {
+      ...barrel,
+      'm.js': `export class p { static width = ['1px'].join(''); }\n${star(
+        './barrel.js'
+      )}`,
+    },
+    expected: { p: '1px', r: '3px' },
+    suffixes: { p: '.width' },
+  },
+  'a named re-export beside an `export *` with the same name': {
+    files: {
+      ...barrel,
+      'other.js': value('p', 7),
+      'm.js': `${sideEffect}export { p } from './other.js';\n${star(
+        './barrel.js'
+      )}`,
+    },
+    expected: { p: '7px', r: '3px' },
+  },
+  '`export * as p` beside an `export *` that brings p': {
+    files: {
+      ...barrel,
+      'other.js': value('z', 8),
+      'm.js': `${sideEffect}export * as p from './other.js';\n${star(
+        './barrel.js'
+      )}`,
+    },
+    expected: { p: '8px', r: '3px' },
+    suffixes: { p: '.z' },
+  },
+  'two barrels over one leaf': {
+    files: {
+      ...barrel,
+      'second.js': star('./leaf.js'),
+      'm.js': sideEffect + star('./barrel.js') + star('./second.js'),
+    },
+    expected: { p: '2px', r: '3px' },
+  },
+  'one leaf reached at two depths': {
+    files: {
+      ...barrel,
+      'inner.js': star('./leaf.js'),
+      'outer.js': star('./inner.js'),
+      'm.js': sideEffect + star('./barrel.js') + star('./outer.js'),
+    },
+    expected: { p: '2px', r: '3px' },
+  },
+  'the other names of two barrels with different values of p': {
+    files: {
+      ...twoSources,
+      'm.js': sideEffect + star('./left-barrel.js') + star('./right-barrel.js'),
+    },
+    expected: { r: '3px', s: '6px' },
+  },
+};
+
 const guards: Record<string, Shape> = {
   'an own const over a leaf': {
     files: { 'leaf.js': leaf, 'm.js': value('p', 1) + star('./leaf.js') },
@@ -159,7 +268,7 @@ const guards: Record<string, Shape> = {
 };
 
 const readShape = async (
-  { expected, extension = 'js', files }: Shape,
+  { expected, extension = 'js', files, suffixes = {} }: Shape,
   strategy: Strategy,
   reader: keyof typeof readers
 ) => {
@@ -179,7 +288,9 @@ const readShape = async (
 
     return await read(
       importStatement,
-      Object.fromEntries(names.map((name) => [name, local(name)])),
+      Object.fromEntries(
+        names.map((name) => [name, `${local(name)}${suffixes[name] ?? ''}`])
+      ),
       strategy,
       extension
     );
@@ -222,6 +333,59 @@ describe.each(['hybrid', 'execute'] as const)(
       );
       expect(values).toEqual({ p: '1px', r: '3px' });
       expect(dependencies).toEqual(['barrel.js', 'leaf.js', 'm.js']);
+    });
+
+    it.each(rows(collisions))('builds %s, read %s', async (name, reader) => {
+      const shape = collisions[name];
+      const { values } = await readShape(shape, strategy, reader);
+      expect(values).toEqual(shape.expected);
+    });
+
+    it('refuses a name that two barrels bring with different values, as Node does', async () => {
+      const { dispose, read } = project({
+        ...twoSources,
+        'm.js':
+          sideEffect + star('./left-barrel.js') + star('./right-barrel.js'),
+      });
+      try {
+        await expect(
+          read("import { p } from './m.js';", { p: 'p' }, strategy)
+        ).rejects.toThrow('conflicting star exports');
+        await expect(
+          read("import * as m from './m.js';", { p: 'm.p' }, strategy)
+        ).rejects.toThrow("evaluated to 'undefined'");
+      } finally {
+        dispose();
+      }
+    });
+
+    it('follows edits of the hidden and the own export on one cache', async () => {
+      const { dispose, read, write } = project({
+        ...barrel,
+        'm.js': value('p', 1) + star('./barrel.js'),
+      });
+      const values = async () =>
+        (
+          await read(
+            "import { p, r } from './m.js';",
+            { p: 'p', r: 'r' },
+            strategy
+          )
+        ).values;
+      try {
+        expect(await values()).toEqual({ p: '1px', r: '3px' });
+
+        write({ 'leaf.js': value('p', 22) + value('r', 33) });
+        expect(await values()).toEqual({ p: '1px', r: '33px' });
+
+        write({ 'm.js': value('p', 11) + star('./barrel.js') });
+        expect(await values()).toEqual({ p: '11px', r: '33px' });
+
+        write({ 'm.js': star('./barrel.js') });
+        expect(await values()).toEqual({ p: '22px', r: '33px' });
+      } finally {
+        dispose();
+      }
     });
   }
 );
