@@ -1160,24 +1160,18 @@ function* rewriteExportAllDeclaration(
   statement: ExportAllDeclaration,
   dependencies: ResolvedDependencyMap
 ): Generator<any, StatementRewriteResult, any> {
-  if (statement.exported) {
-    return {
-      generatedSources: [],
-      mode: 'unchanged',
-      statements: [code.slice(statement.start, statement.end)],
-    };
-  }
+  const unchanged: StatementRewriteResult = {
+    generatedSources: [],
+    mode: 'unchanged',
+    statements: [code.slice(statement.start, statement.end)],
+  };
 
   const dependency = getResolvedDependency(
     dependencies,
     statement.source.value
   );
-  if (!dependency?.resolved) {
-    return {
-      generatedSources: [],
-      mode: 'unchanged',
-      statements: [code.slice(statement.start, statement.end)],
-    };
+  if (statement.exported || !dependency?.resolved) {
+    return unchanged;
   }
 
   const manifest = yield* getOrBuildOxcBarrelManifest.call(
@@ -1186,11 +1180,7 @@ function* rewriteExportAllDeclaration(
     dependency.resolved
   );
   if (!isBarrelEntry(manifest) || !manifest.complete) {
-    return {
-      generatedSources: [],
-      mode: 'unchanged',
-      statements: [code.slice(statement.start, statement.end)],
-    };
+    return unchanged;
   }
 
   const optimized: RewrittenExportSpecifier[] = [];
@@ -1230,11 +1220,7 @@ function* rewriteExportAllDeclaration(
   }
 
   if (hasUnrewritableExport) {
-    return {
-      generatedSources: [],
-      mode: 'unchanged',
-      statements: [code.slice(statement.start, statement.end)],
-    };
+    return unchanged;
   }
 
   if (optimized.length === 0) {
