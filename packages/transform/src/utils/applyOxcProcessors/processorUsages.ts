@@ -141,11 +141,6 @@ export const expandReplacementTarget = (
   for (let idx = ancestors.length - 1; idx >= 0; idx -= 1) {
     const ancestor = ancestors[idx];
     if (
-      ancestor.type === 'SequenceExpression' &&
-      ancestor.expressions[ancestor.expressions.length - 1] === current
-    ) {
-      current = ancestor as Expression;
-    } else if (
       ancestor.type === 'ParenthesizedExpression' &&
       ancestor.expression === current
     ) {

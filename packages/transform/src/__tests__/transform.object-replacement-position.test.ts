@@ -120,6 +120,20 @@ describe('a processor call replaced by an object', () => {
     expect(cssText).toContain('content:"0"');
   });
 
+  it.each([
+    ['a value', `export const a = (call(1), ${box});`],
+    ['the body of an arrow function', `(() => (call(1), ${box}))();`],
+    ['a statement', `call(1), ${box};`],
+  ])('keeps what stands before it in %s', async (_, line) => {
+    const { code, cssText } = await run([
+      line,
+      'export const className = css`content: "${calls.length}";`',
+    ]);
+
+    expect(code).toContain('call(1)');
+    expect(cssText).toContain('content:"1"');
+  });
+
   it('is returned from an arrow function at run time', async () => {
     const { code } = await run([
       'export const f = () => classes`color: red;`;',
