@@ -21,6 +21,8 @@ import type {
 import { asyncResolverFactory, logger, syncResolve } from '@wyw-in-js/shared';
 import type {
   HostEngine,
+  HostFile,
+  HostOutput,
   HostResolveRequest,
   HostSession,
   HostWarning,
@@ -40,6 +42,7 @@ import {
 
 import {
   findWywCssAssetFileName,
+  getPartName,
   getRelativeImportPath,
   getTrackedModuleIdForChunk,
   getWywCssAssetFileNames,
@@ -213,9 +216,11 @@ export default function wywInJS({
     client: null,
     ssr: null,
   };
-  // The dependencies of each root, by its id without query, from its last
-  // output with CSS: the roots whose CSS HMR and watch rebuilds refresh.
+  // The dependencies of each root, by its id, from its last output with CSS:
+  // the roots whose CSS HMR and watch rebuilds refresh.
   const rootDependencies = new Map<string, readonly string[]>();
+  // The last transform in flight of each file, by its environment and name.
+  const pendingTransforms = new Map<string, Promise<unknown>>();
 
   const ssrDevCssEnabled = Boolean(ssrDevCss);
   const [ssrDevCssPathname, ssrDevCssQuery] = (
@@ -327,6 +332,8 @@ export default function wywInJS({
     sessions.client = null;
     sessions.ssr = null;
     rootDependencies.clear();
+    // A transform that waits for its turn has one of these sessions.
+    await Promise.allSettled(pendingTransforms.values());
     await Promise.all(open.map((session) => session.close()));
   };
 
@@ -338,21 +345,21 @@ export default function wywInJS({
    */
   const invalidateChangedFile = (file: string): string[] => {
     const open = openSessions();
-    const affected = new Set<string>();
-    open.forEach((session) => {
-      session.invalidate([file]).forEach((root) => {
-        if (rootDependencies.has(root)) affected.add(root);
-      });
-    });
-
-    const dependencies = [...affected].flatMap(
-      (root) => rootDependencies.get(root) ?? []
+    const files = new Set(
+      open.flatMap((session) => session.invalidate([file]))
     );
+    // Of the parts of a file, a session knows the dependencies of the last one.
+    const affected = [...rootDependencies].filter(
+      ([root, dependencies]) =>
+        files.has(root.split('?', 1)[0]) || dependencies.includes(file)
+    );
+
+    const dependencies = affected.flatMap(([, list]) => list);
     if (dependencies.length > 0) {
       open.forEach((session) => session.invalidate(dependencies));
     }
 
-    return [...affected];
+    return affected.map(([root]) => root);
   };
 
   type DepInfoLike = { file: string; processing?: Promise<void> };
@@ -547,6 +554,37 @@ export default function wywInJS({
     });
     sessions[env] = session;
     return session;
+  };
+
+  /**
+   * Transforms the parts of one file one after another. A session knows them
+   * by the same name: of two texts at once, both calls get the output of one.
+   */
+  const transformInTurn = (
+    env: Environment,
+    file: HostFile,
+    part: string,
+    context: WarnContext
+  ): Promise<HostOutput> => {
+    // Taken before the wait: a session opened after `closeSessions` would stay.
+    const session = getSession(env);
+    const key = `${env}:${file.filename}`;
+    const run = async () => {
+      try {
+        return await session.transform(file, context);
+      } finally {
+        // A module that imports the file for evaluation needs all of it.
+        if (part) session.invalidate([file.filename]);
+      }
+    };
+    const output = pendingTransforms.get(key)?.then(run, run) ?? run();
+    pendingTransforms.set(key, output);
+
+    const forget = () => {
+      if (pendingTransforms.get(key) === output) pendingTransforms.delete(key);
+    };
+    output.then(forget, forget);
+    return output;
   };
 
   return {
@@ -784,6 +822,14 @@ export default function wywInJS({
       transformOptions?: boolean | { ssr?: boolean }
     ) {
       const [id] = url.split('?', 1);
+      // Of the blocks of a component file (`Card.vue?vue&type=script`) one has
+      // the styles, and it goes by the name of the file. So does a block that
+      // is a file of its own (`card.ts?vue&type=script&src=true`).
+      const part =
+        supportedModuleExtensions.has(path.extname(id)) &&
+        !url.startsWith('?vue&', id.length)
+          ? getPartName(url)
+          : '';
 
       // Do not transform ignored and generated files
       if (
@@ -802,22 +848,29 @@ export default function wywInJS({
           ? transformOptions
           : Boolean(transformOptions?.ssr);
 
-      const output = await getSession(isSsr ? 'ssr' : 'client').transform(
+      const output = await transformInTurn(
+        isSsr ? 'ssr' : 'client',
         { code, filename: id },
+        part,
         this
       );
 
       output.warnings.forEach((warning) => reportWarning(this, warning));
 
       const relativeId = normalizeToPosix(path.relative(config.root, id));
-      const metadataFilename = replaceModuleExtension(id, '.wyw-in-js.json');
+      const metadataFilename = replaceModuleExtension(
+        id,
+        `${part}.wyw-in-js.json`
+      );
       const metadataRelativePath = toBundleRelativePath(metadataFilename);
 
-      delete metadataLookup[metadataRelativePath];
+      // Another block of the file (`?vue&type=style`) or its text (`?raw`) has
+      // no say in the sidecar of the file.
+      if (url === id) delete metadataLookup[metadataRelativePath];
 
       if (output.metadata) {
         const cssFile = output.css
-          ? replaceModuleExtension(relativeId, '.wyw-in-js.css')
+          ? replaceModuleExtension(relativeId, `${part}.wyw-in-js.css`)
           : undefined;
 
         metadataLookup[metadataRelativePath] = stringifyTransformManifest(
@@ -844,20 +897,22 @@ export default function wywInJS({
 
       // Without CSS metadata the file was not transformed.
       if (!output.changed) {
-        cssFilesByModuleId.delete(id);
+        cssFilesByModuleId.delete(url);
+        rootDependencies.delete(url);
         return undefined;
       }
 
       // Transformed, without styles.
       if (output.css === null) {
-        cssFilesByModuleId.delete(id);
+        cssFilesByModuleId.delete(url);
+        rootDependencies.delete(url);
         return { code: output.code, map: output.map };
       }
 
       const cssFilename = normalizeToPosix(
-        replaceModuleExtension(id, '.wyw-in-js.css')
+        replaceModuleExtension(id, `${part}.wyw-in-js.css`)
       );
-      cssFilesByModuleId.set(id, cssFilename);
+      cssFilesByModuleId.set(url, cssFilename);
 
       const cssRelativePath = normalizeToPosix(
         path.relative(config.root, cssFilename)
@@ -875,7 +930,7 @@ export default function wywInJS({
       cssLookup[cssFilename] = cssText;
       cssFileLookup[cssId] = cssFilename;
 
-      rootDependencies.set(id, output.dependencies);
+      rootDependencies.set(url, output.dependencies);
 
       if (didCssChange) {
         const reloadTarget = getCssReloadTarget(
