@@ -68,6 +68,16 @@ export const isOpaqueRuntimeComponentExpression = (
   const { imports } = getOxcExportTable(program);
   const unwrapped = unwrapExpression(expr);
 
+  // React Fast Refresh writes `observer(_c = Component)`.
+  if (unwrapped.type === 'AssignmentExpression' && unwrapped.operator === '=') {
+    return isOpaqueRuntimeComponentExpression(
+      program,
+      unwrapped.right,
+      opaqueImportNames,
+      seen
+    );
+  }
+
   if (isStaticMetaObjectExpression(unwrapped)) {
     return false;
   }
