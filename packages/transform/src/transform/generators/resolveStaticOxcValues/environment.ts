@@ -6,9 +6,15 @@ import type { Program } from 'oxc-parser';
 
 import { stripQueryAndHash } from '@wyw-in-js/shared';
 
+import { getEvalStrategy } from '../../../utils/evalStrategy';
 import { parseOxcProgram } from '../../../utils/oxc/parse';
+import { createOxcLocationLookup } from '../../../utils/oxc/sourceLocations';
+import { warnStaticValueChangedLater } from '../../helpers/onceWarnings';
 import type { ITransformAction } from '../../types';
-import type { StaticResolveDebugEvent } from './types';
+import type {
+  StaticExpressionDependencies,
+  StaticResolveDebugEvent,
+} from './types';
 import type { OxcPureCallHint } from '../../../utils/collectOxcTemplateDependencies';
 import type { ExpressionSpan } from '../../../utils/collectOxcTemplateDependencies/types';
 
@@ -206,6 +212,29 @@ export const debugStaticResolve = (
 
 export const parseProgram = (code: string, filename: string): Program =>
   parseOxcProgram(code, filename, 'unambiguous');
+
+/**
+ * Whether to use the value of a declaration although the file may change it
+ * later. `hybrid` evaluates such a value. `static` cannot, so it keeps the
+ * value and warns.
+ */
+export const keepsDeclaredValue = (
+  action: ITransformAction,
+  filename: string,
+  code: string,
+  { name, node }: NonNullable<StaticExpressionDependencies['changedLater']>
+): boolean => {
+  if (getEvalStrategy(action.services.options.pluginOptions) !== 'static') {
+    return false;
+  }
+
+  warnStaticValueChangedLater({
+    ...createOxcLocationLookup(code)(node.start),
+    filename,
+    name,
+  });
+  return true;
+};
 
 export const getStaticBindings = (
   action: ITransformAction
