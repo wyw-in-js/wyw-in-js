@@ -76,6 +76,17 @@ module.exports = {
   interpolations. If a style has to depend on the build environment, read the variable in the config file and pass the
   value explicitly, for example with [`staticBindings`](#staticbindings) for the module that exports it.
 
+  **`NODE_ENV` in 2.x and 3.0.** These rules cover `process.env.NODE_ENV` too. In a production build `hybrid` and
+  `static` compute `process.env.NODE_ENV === 'production'` as `false`, also in the files that a style imports, unless
+  the bundler has already put the value into the code. In 3.0 they will read the value that the process of the build
+  has, as `execute` does today. In 2.x they print a warning for each place where that value gives another result, so the
+  CSS of a style that uses it can change in 3.0. To read the value in 2.x, write a comparison with
+  `String(process.env.NODE_ENV)` for `hybrid`, or use `execute`.
+
+  There is no warning for a read behind `typeof process !== 'undefined' &&`, because `hybrid` and `static` do not reach
+  it. There is none either when a Rollup plugin such as `@rollup/plugin-replace` puts a value into an imported file: 2.x
+  does not see that value, but 3.0 will use it.
+
   `eval.runtime` selects the runtime used by the build-time evaluator. The current runtime is `nodejs`.
 
   `eval.errors` controls evaluator fallback errors:
