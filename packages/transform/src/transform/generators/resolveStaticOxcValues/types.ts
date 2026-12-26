@@ -156,6 +156,10 @@ export type Range = {
 };
 
 export type StaticExpressionDependencies = {
+  // A place that may change a value the expression reads through another name,
+  // in a block or in the initializer of another variable, after its
+  // declaration. The value of the expression is the one of the declaration.
+  changedLater?: { name: string; node: Node };
   imports: ImportBinding[];
 };
 

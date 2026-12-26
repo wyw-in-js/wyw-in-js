@@ -39,7 +39,7 @@ const isFunctionNode = (node: Node): node is Node & { body: Node } =>
 const isClassNode = (node: Node): boolean =>
   node.type === 'ClassDeclaration' || node.type === 'ClassExpression';
 
-const staticMethodName = (callee: Node): string | null => {
+export const staticMethodName = (callee: Node): string | null => {
   if (callee.type !== 'MemberExpression') {
     return null;
   }
@@ -274,6 +274,40 @@ const collectLoadTimeCallables = (
   return reached;
 };
 
+export type LoadTimeCallables = {
+  callables: ReadonlySet<Node>;
+  /** The names that a function or class takes from the module. */
+  freeNamesOf: (unit: Node) => ReadonlySet<string>;
+  /** Functions and classes a binding name may refer to when it is called. */
+  named: ReadonlyMap<string, readonly Node[]>;
+  /** The outermost function or class that contains a callable. */
+  unitOf: (callable: Node) => Node;
+};
+
+const loadTimeCallables = new WeakMap<Program, LoadTimeCallables>();
+
+export const getLoadTimeCallables = (program: Program): LoadTimeCallables => {
+  const cached = loadTimeCallables.get(program);
+  if (cached) {
+    return cached;
+  }
+
+  const index = indexCallables(program);
+  const freeNames = new Map<Node, Set<string>>();
+  const result: LoadTimeCallables = {
+    callables: collectLoadTimeCallables(program, index),
+    freeNamesOf: (unit) => {
+      const names = freeNames.get(unit) ?? collectModuleReferences(unit);
+      freeNames.set(unit, names);
+      return names;
+    },
+    named: index.byName,
+    unitOf: (callable) => index.units.get(callable) ?? callable,
+  };
+  loadTimeCallables.set(program, result);
+  return result;
+};
+
 /**
  * Collects the module-level names that functions and classes which can run
  * while the module loads may change: names they assign, update, delete, write
@@ -290,17 +324,11 @@ export const collectCallableMutationHints = (
     callArgumentNames: new Set(),
     mutatedNames: new Set(),
   };
-  const index = indexCallables(program);
-  const freeNamesByUnit = new Map<Node, Set<string>>();
+  const { callables, freeNamesOf, unitOf } = getLoadTimeCallables(program);
   const addFree = (callable: Node, names: Set<string>, target: Set<string>) => {
-    const unit = index.units.get(callable) ?? callable;
-    let freeNames = freeNamesByUnit.get(unit);
-    if (!freeNames) {
-      freeNames = collectModuleReferences(unit);
-      freeNamesByUnit.set(unit, freeNames);
-    }
+    const freeNames = freeNamesOf(unitOf(callable));
     names.forEach((name) => {
-      if (freeNames!.has(name)) {
+      if (freeNames.has(name)) {
         target.add(name);
       }
     });
@@ -310,7 +338,7 @@ export const collectCallableMutationHints = (
       ? (callable as Node & { body: Node }).body
       : callable;
 
-  collectLoadTimeCallables(program, index).forEach((callable) => {
+  callables.forEach((callable) => {
     const mutated = new Set<string>();
     collectBodyMutations(bodyOf(callable), mutated);
     addFree(callable, mutated, hints.mutatedNames);

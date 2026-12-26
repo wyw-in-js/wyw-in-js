@@ -16,6 +16,7 @@ type OnceWarningId =
   | 'custom-handlers'
   | 'custom-resolver-missing'
   | 'rules-conflict'
+  | 'static-value-changed-later'
   | 'static-var-read-before-declaration';
 
 const reported = new Set<string>();
@@ -76,6 +77,37 @@ export const warnStaticVarReadBeforeDeclaration = ({
           'The value that earlier versions computed is used instead, and evaluation may compute another one. ' +
           'Assign the variable once, in a declaration above the code that reads it, or use eval.strategy "hybrid". ' +
           'This will be an error in wyw-in-js 3.0.'
+      );
+    },
+    place
+  );
+};
+
+/**
+ * Reports, once per place, code that may change a value after its declaration
+ * when `eval.strategy` "static" uses the value of the declaration.
+ */
+export const warnStaticValueChangedLater = ({
+  column,
+  filename,
+  line,
+  name,
+}: {
+  /** Zero-based. */
+  column: number;
+  filename: string;
+  line: number;
+  name: string;
+}): void => {
+  const place = `${filename}:${line}:${column + 1}`;
+  warnOnce(
+    'static-value-changed-later',
+    () => {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[wyw-in-js] ${place}: this code may change \`${name}\` after its declaration. ` +
+          'eval.strategy "static" does not run it and uses the value from the declaration, so the styles may differ from what the program computes. ' +
+          `Give \`${name}\` its final value where it is declared, or use eval.strategy "hybrid".`
       );
     },
     place

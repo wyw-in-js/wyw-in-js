@@ -14,7 +14,11 @@ import {
   setStaticExportCachedResult,
 } from './cache';
 import { resolveDependency } from './dependencies';
-import { debugStaticResolve, getStaticBindings } from './environment';
+import {
+  debugStaticResolve,
+  getStaticBindings,
+  keepsDeclaredValue,
+} from './environment';
 import {
   findExportTarget,
   typeScriptEnumStaticExportValue,
@@ -485,6 +489,21 @@ function* resolveExportOutcome(
       filename,
       phase: 'export',
       reason: 'resolve-failed',
+      status: 'rejected',
+    });
+    return finish(null);
+  }
+
+  const { changedLater } = staticDependencies;
+  if (
+    changedLater &&
+    !keepsDeclaredValue(action, filename, code, changedLater)
+  ) {
+    debugStaticResolve(action, {
+      exported: exportedName,
+      filename,
+      phase: 'export',
+      reason: 'changed-later',
       status: 'rejected',
     });
     return finish(null);

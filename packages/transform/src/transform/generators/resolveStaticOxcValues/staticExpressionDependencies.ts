@@ -16,6 +16,7 @@ import {
   getOxcNamedImport,
 } from '../../../utils/oxcExportTable';
 
+import { getAliasedChanges } from './aliasedChanges';
 import { collectLocalConstExpressions } from './programAnalysis';
 import {
   collectStaticExpressionReferences,
@@ -481,12 +482,13 @@ export const collectStaticExpressionDependencies = (
   }
   const mutationHints = collectTopLevelMutationHints(program, closureNames);
   // Code inside functions and classes can only change a binding that is not
-  // a `const` local or that holds a mutable value; skip the scan otherwise.
-  const callableHints = [...referencedNames].some(
+  // a `const` local or that holds a mutable value; skip the scans otherwise.
+  const mayChange = [...referencedNames].some(
     (name) =>
       mutableReferencedNames.has(name) ||
       (!locals.has(name) && !options.preResolvedLocals?.has(name))
-  )
+  );
+  const callableHints = mayChange
     ? collectCallableMutationHints(program)
     : null;
   for (const name of referencedNames) {
@@ -508,7 +510,16 @@ export const collectStaticExpressionDependencies = (
     }
   }
 
-  return {
-    imports: [...collectedImports.values()],
-  };
+  const imports = [...collectedImports.values()];
+  if (mayChange) {
+    const aliasedChanges = getAliasedChanges(program);
+    for (const name of referencedNames) {
+      const change = aliasedChanges.get(name);
+      if (change && (change.rebound || mutableReferencedNames.has(name))) {
+        return { changedLater: { name, node: change.node }, imports };
+      }
+    }
+  }
+
+  return { imports };
 };
