@@ -90,8 +90,8 @@ module.exports = {
   With the real value `${process.env.NODE_ENV !== 'production' && '…'}` gives `false` in a production build, and `false`
   in a style stops the build. Write `? '…' : ''` instead of `&& '…'`.
 
-  `hybrid` and `static` take `typeof process !== 'undefined' && …` as `false`, in 3.0 too. The style gets the same value
-  as without `NODE_ENV`, and there is no warning.
+  Without the evaluator, `hybrid` and `static` take `typeof process !== 'undefined' && …` as `false`, in 3.0 too. The
+  style then gets the same value as without `NODE_ENV`, and there is no warning.
 
   A Rollup plugin such as `@rollup/plugin-replace` can put a value into an imported file. 2.x does not see that value,
   and the warning does not take it into account. 3.0 will use it.
