@@ -202,7 +202,7 @@ export default defineConfig(() => ({
 }));
 ```
 
-During build, the Vite plugin emits `.wyw-in-js.json` sidecar assets alongside the normal output. For example, a source module like `src/button.tsx` will produce a metadata asset like `dist/src/button.wyw-in-js.json`.
+During build, the Vite plugin emits `.wyw-in-js.json` sidecar assets alongside the normal output. For example, a source module like `src/button.tsx` will produce a metadata asset like `dist/src/button.wyw-in-js.json`. If a route splitter cuts a file into several modules (`route.tsx?tsr-split=component`), each of them has an asset of its own, with a hash in its name: `dist/src/route.db8ae5c3.wyw-in-js.json`.
 
 This path is opt-in and does not affect the default CSS or JS output when disabled.
 
