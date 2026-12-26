@@ -55,11 +55,11 @@ export interface IPreevalResult {
   /** Not produced by the Oxc pipeline. */
   ast?: ParsedAst | null;
   baseCode?: string;
+  classImportDependencies?: string[];
+  classImportsResolved?: boolean;
   code: string;
   dependencyNames?: string[];
   evalCode?: string;
-  executeSideEffectDependencies?: string[];
-  executeSideEffectProvenanceResolved?: boolean;
   finalizeEvaltimeReplacements?: (
     staticValueCache?: Map<string, unknown>
   ) => void;
