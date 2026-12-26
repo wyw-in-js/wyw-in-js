@@ -500,7 +500,7 @@ describe('process.env.NODE_ENV that static resolution counts as not set', () => 
     expect(warn.mock.calls.map(([message]) => message)).toEqual([
       `[wyw-in-js] ${root}/entry.ts:3:41: \`${isProduction}\` is computed as if \`process.env.NODE_ENV\` were not set. ` +
         'It is "production" in this build, which gives another result. ' +
-        'eval.strategy "execute" reads the real value, and wyw-in-js 3.0 will read it with every strategy, so styles that use this expression can change. ' +
+        'eval.strategy "execute" reads the real value, and wyw-in-js 3.0 will read it with every strategy, so styles that use this expression can change or stop the build. ' +
         'To read the real value now, set eval.strategy to "execute" or, with "hybrid", write a comparison with `String(process.env.NODE_ENV)`, ' +
         "for example `String(process.env.NODE_ENV) === 'production'`.",
     ]);
