@@ -102,9 +102,64 @@ const changedCases: [name: string, source: string, read?: string][] = [
     'a loop that walks a chain',
     `${O} const a = o; a.n.up = a; let q = a.n; while (q.up) { q = q.up; q.x = 7; break; }`,
   ],
+  [
+    'the second parameter',
+    `${O} const f = (a, t) => { t.x = 7; }; const q = o; f(1, q);`,
+  ],
+  [
+    'a later argument in a rest parameter',
+    `${O} const f = (...all) => { all[1].x = 7; }; const q = o; f(1, q);`,
+  ],
+  ['the first branch of a condition', `${O} const q = o ? o : {}; q.x = 7;`],
+  ['the right side of an operator', `${O} const q = null ?? o; q.x = 7;`],
+  [
+    'a variable that names another object later',
+    `${O} let q = o; q.x = 7; q = {};`,
+  ],
+  ['a list with a hole', `${O} const l = [, o]; l[1].x = 7;`],
+  [
+    'an element, and then the list itself',
+    `${O} const l = [o]; l[0].x = 7; l.push(1);`,
+  ],
+  [
+    'an object that holds the object deeply',
+    `${O} const l = { a: { b: { o } } }; const m = l; m.a.b.o.x = 7;`,
+  ],
+  [
+    'a callback in a called function',
+    `${O} function f() { const q = o; [1].forEach(() => { q.x = 7; }); } f();`,
+  ],
+  [
+    'a callback that uses a name of a loop',
+    `${O} for (const q of [o]) { ['x'].forEach((k) => { q[k] = 7; }); }`,
+  ],
+  [
+    'a function that uses a name of a block',
+    `${O} { const q = o; const f = () => { q.x = 7; }; f(); }`,
+  ],
+  [
+    'a call that gets a name of a block',
+    `${O} const f = new Function('t', 't.x = 7'); if (o) { const q = o; f(q); }`,
+  ],
+  [
+    'a call under void',
+    `${O} const f = new Function('t', 't.x = 7'); const q = o; void f(q);`,
+  ],
+  [
+    'a function inside a called function',
+    `${O} const f = (t) => { const g = () => { t.x = 7; }; g(); }; const q = o; f(q);`,
+  ],
+  [
+    'one of two functions with the same name',
+    `${O} function f() {} { const f = (t) => { t.x = 7; }; const q = o; f(q); }`,
+  ],
 ];
 
 const reboundCases: [name: string, source: string][] = [
+  [
+    'a component that another one replaces',
+    "let n = { __wyw_meta: { className: 'n', extends: null } }; if (n) { n = { __wyw_meta: { className: 'm', extends: n } }; }",
+  ],
   ['an assignment in a block', 'let n = 1; if (n) { n = 7; }'],
   ['an update in a loop', 'let n = 1; for (const i of [1, 2]) n += i;'],
   ['a loop that assigns the name', 'let n = 1; for (n of [1, 7]);'],
@@ -127,6 +182,11 @@ const SPREAD = `
 `;
 
 const unchangedCases: [name: string, source: string, read?: string][] = [
+  [
+    'members that a component gets later',
+    `const o = { __wyw_meta: { className: 'o', extends: null } }; if (o) { o.displayName = 'O'; } const q = o; q.parts = {}; const all = { o }; all.o.x = 7;`,
+    'o',
+  ],
   [
     'a compiled spread of the object',
     `${O} ${SPREAD} const c = spread({}, o);`,
@@ -214,6 +274,15 @@ const unchangedCases: [name: string, source: string, read?: string][] = [
     `const o = 'a'; const C = {}; C.o = o; const p = C; p.y = 7;`,
     'o',
   ],
+  ['a rebound destructured member', `${O} let { x, n } = o; x = 7; n = {};`],
+  [
+    'console.log',
+    `${O} const console = { log() {} }; const q = o; console.log(q);`,
+  ],
+  [
+    'a part of a part passed to a call',
+    `${O} const f = new Function('t', ''); const q = o.n; const r = q; f(r);`,
+  ],
 ];
 
 const resolveChange = (source: string, read: string) => {
@@ -270,6 +339,36 @@ describe('module bindings changed through another name', () => {
   it('finds a change through an exported alias', () => {
     const source = `${O} export const q = o; q.x = 7;`;
     expect(resolveChange(source, 'o.x')).toMatchObject({ name: 'o' });
+  });
+
+  it('does not follow a method with a computed name', () => {
+    const source = `${O} const key = 'forEach'; [o][key]((t) => { t.x = 7; });`;
+    expect(resolveChange(source, 'o.x')).toBeUndefined();
+  });
+
+  it('finds a change through an awaited call', () => {
+    const source = `${O} if (o) { await init(o); }`;
+    expect(resolveChange(source, 'o.x')).toMatchObject({ name: 'o' });
+  });
+
+  it('keeps the imports that the value needs', () => {
+    const source =
+      "import { b } from './b'; const o = { x: b }; const q = o; q.x = 7;";
+    const { program } = parseSync('values.ts', `${source} export { o };`);
+    const target = findExportTarget(program, 'o');
+    expect(
+      target?.kind === 'expression' &&
+        collectStaticExpressionDependencies(program, target)
+    ).toMatchObject({
+      changedLater: { name: 'o' },
+      imports: [{ imported: 'b', source: './b' }],
+    });
+  });
+
+  it('names the first change', () => {
+    const source = `${O} const q = o; q.x = 7; const r = o; r.x = 8; f(q);`;
+    const { end, start } = resolveChange(source, 'o.x')!.node;
+    expect(source.slice(start, end)).toBe('q.x = 7');
   });
 
   it('names the code that makes the change', () => {

@@ -274,7 +274,7 @@ const collectLoadTimeCallables = (
   return reached;
 };
 
-export type LoadTimeCallables = {
+type LoadTimeCallables = {
   callables: ReadonlySet<Node>;
   /** The names that a function or class takes from the module. */
   freeNamesOf: (unit: Node) => ReadonlySet<string>;

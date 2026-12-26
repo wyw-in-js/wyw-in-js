@@ -31,7 +31,7 @@ type Change = {
   node: Node;
 };
 
-export type LaterChange = {
+type FoundChange = {
   node: Node;
   /** The binding gets another value; otherwise its object is changed. */
   rebound: boolean;
@@ -111,11 +111,17 @@ const getBuiltInTarget = (call: CallNode): Node | null => {
     : getMutationCallTargetNode(call);
 };
 
-/** `f(o);` or `on && f(o);`: a call whose result nothing reads. */
+/** `f(o);`, `on && f(o);`, `await f(o);`: a call whose result nothing reads. */
 const getEffectCall = (expression: Node): CallNode | null => {
   const current = unwrapAliasExpression(expression);
   if (current.type === 'LogicalExpression') {
     return getEffectCall(current.right);
+  }
+  if (
+    current.type === 'AwaitExpression' ||
+    (current.type === 'UnaryExpression' && current.operator === 'void')
+  ) {
+    return getEffectCall(current.argument);
   }
 
   return current.type === 'CallExpression' ? current : null;
@@ -123,7 +129,7 @@ const getEffectCall = (expression: Node): CallNode | null => {
 
 const findAliasedChanges = (
   program: Program
-): ReadonlyMap<string, LaterChange> => {
+): ReadonlyMap<string, FoundChange> => {
   const aliases = new Map<string, SharedObject[]>();
   const writes: Change[] = [];
   const passes: Change[] = [];
@@ -181,10 +187,47 @@ const findAliasedChanges = (
     }
   };
 
+  const statementScopes = new Map<Node, Scope>();
+  const statementScope = (statement: Node): Scope => {
+    let moduleNames: Set<string> | null = null;
+    const scope: Scope =
+      statementScopes.get(statement) ??
+      ((name) => {
+        if (!moduleNames) {
+          moduleNames = collectModuleReferences(statement, program.body);
+          const declaration =
+            statement.type === 'ExportNamedDeclaration'
+              ? statement.declaration
+              : statement;
+          if (declaration?.type === 'VariableDeclaration') {
+            declaration.declarations
+              .flatMap(({ id }) => collectOxcPatternIdentifierNames(id))
+              .forEach((declared) => moduleNames!.add(declared));
+          }
+        }
+
+        return moduleNames.has(name) ? name : `${statement.start}\0${name}`;
+      });
+    statementScopes.set(statement, scope);
+    return scope;
+  };
+
+  // A free name of a function can be local to the block or loop around it.
+  const callableScopes = new Map<Node, Scope>();
   const callableScope = (callable: Node): Scope => {
     const unit = loadTime.unitOf(callable);
-    const freeNames = loadTime.freeNamesOf(unit);
-    return (name) => (freeNames.has(name) ? name : `${unit.start}\0${name}`);
+    let scope = callableScopes.get(unit);
+    if (!scope) {
+      const freeNames = loadTime.freeNamesOf(unit);
+      const outer = statementScope(
+        program.body.find(({ end }) => unit.end <= end)!
+      );
+      scope = (name) =>
+        freeNames.has(name) ? outer(name) : `${unit.start}\0${name}`;
+      callableScopes.set(unit, scope);
+    }
+
+    return scope;
   };
 
   const getDeclaredCallables = (callee: Node): readonly Node[] =>
@@ -228,7 +271,13 @@ const findAliasedChanges = (
     const linkParameters = (callable: Node, args: SharedObject[][]): void => {
       if (isOxcFunctionLike(callable)) {
         callable.params.forEach((param, index) =>
-          link(param, args[index] ?? [], callableScope(callable))
+          link(
+            param,
+            param.type === 'RestElement'
+              ? args.slice(index).flat()
+              : args[index] ?? [],
+            callableScope(callable)
+          )
         );
       }
     };
@@ -296,32 +345,16 @@ const findAliasedChanges = (
     });
   };
 
-  program.body.forEach((statement) => {
-    let moduleNames: Set<string> | null = null;
-    scan(statement, (name) => {
-      if (!moduleNames) {
-        moduleNames = collectModuleReferences(statement, program.body);
-        const declaration =
-          statement.type === 'ExportNamedDeclaration'
-            ? statement.declaration
-            : statement;
-        if (declaration?.type === 'VariableDeclaration') {
-          declaration.declarations
-            .flatMap(({ id }) => collectOxcPatternIdentifierNames(id))
-            .forEach((declared) => moduleNames!.add(declared));
-        }
-      }
-
-      return moduleNames.has(name) ? name : `${statement.start}\0${name}`;
-    });
-  });
+  program.body.forEach((statement) =>
+    scan(statement, statementScope(statement))
+  );
   loadTime.callables.forEach((callable) => {
     if (isOxcFunctionLike(callable) && callable.body) {
       scan(callable.body, callableScope(callable));
     }
   });
 
-  const found = new Map<string, LaterChange>();
+  const found = new Map<string, FoundChange>();
   // First, because a new value matters for a primitive as well.
   writes.forEach(({ depth, name, node }) => {
     if (depth === REBOUND && !found.has(name)) {
@@ -329,8 +362,9 @@ const findAliasedChanges = (
     }
   });
   const reached = new Map<string, number>();
-  // Taken from the end: a call reaches less than a write does, so writes go first.
-  const pending = [...passes, ...writes];
+  // Taken from the end: the writes in the order of the file, then the calls,
+  // which reach less.
+  const pending = [...passes.reverse(), ...writes.reverse()];
   while (pending.length > 0) {
     const { depth, name, node } = pending.pop()!;
     if (depth > (reached.get(name) ?? -Infinity)) {
@@ -356,18 +390,19 @@ const findAliasedChanges = (
   return found;
 };
 
-const cache = new WeakMap<Program, ReadonlyMap<string, LaterChange>>();
+const cache = new WeakMap<Program, ReadonlyMap<string, FoundChange>>();
 
 /**
  * Finds what the module, while it loads, changes through another name (an
  * alias, an element of a list, a parameter), in a block or a loop, or in the
  * initializer of another variable. A call that gives a value, such as
- * `const vars = toVars(theme)`, counts only when its function is declared here
- * and changes its parameter: other such calls usually only read.
+ * `const vars = toVars(theme)`, counts only for `Object.assign` and the like,
+ * and for a function that is declared here and changes its parameter: other
+ * such calls usually only read.
  */
 export const getAliasedChanges = (
   program: Program
-): ReadonlyMap<string, LaterChange> => {
+): ReadonlyMap<string, FoundChange> => {
   const cached = cache.get(program);
   if (cached) {
     return cached;

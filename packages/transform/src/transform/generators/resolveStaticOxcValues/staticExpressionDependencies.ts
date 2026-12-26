@@ -17,6 +17,7 @@ import {
 } from '../../../utils/oxcExportTable';
 
 import { getAliasedChanges } from './aliasedChanges';
+import { isStaticMetaObjectExpression } from './processorStaticModel';
 import { collectLocalConstExpressions } from './programAnalysis';
 import {
   collectStaticExpressionReferences,
@@ -481,8 +482,9 @@ export const collectStaticExpressionDependencies = (
     closureNames.add(target.localName);
   }
   const mutationHints = collectTopLevelMutationHints(program, closureNames);
-  // Code inside functions and classes can only change a binding that is not
-  // a `const` local or that holds a mutable value; skip the scans otherwise.
+  // Such code, and code that uses another name, can only change a binding that
+  // is not a `const` local or that holds a mutable value; skip the scans
+  // otherwise.
   const mayChange = [...referencedNames].some(
     (name) =>
       mutableReferencedNames.has(name) ||
@@ -513,9 +515,20 @@ export const collectStaticExpressionDependencies = (
   const imports = [...collectedImports.values()];
   if (mayChange) {
     const aliasedChanges = getAliasedChanges(program);
+    // A style that uses a component reads its class name, which a change such as
+    // `Button.displayName = 'Button'` leaves as it is.
+    const isComponent = (name: string): boolean => {
+      const expression =
+        name === target.localName ? target.expression : locals.get(name);
+      return !!expression && isStaticMetaObjectExpression(expression);
+    };
     for (const name of referencedNames) {
       const change = aliasedChanges.get(name);
-      if (change && (change.rebound || mutableReferencedNames.has(name))) {
+      if (
+        change &&
+        (change.rebound ||
+          (mutableReferencedNames.has(name) && !isComponent(name)))
+      ) {
         return { changedLater: { name, node: change.node }, imports };
       }
     }

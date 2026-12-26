@@ -1,6 +1,7 @@
 import type { EvalRule, StrictOptions } from '@wyw-in-js/shared';
 
 import type { OxcNodeEnvFallback } from '../../utils/collectOxcTemplateDependencies';
+import type { LaterChange } from '../generators/resolveStaticOxcValues/types';
 
 /**
  * One-time warnings about the configuration and deprecated API of transform,
@@ -17,9 +18,9 @@ type OnceWarningId =
   | 'config-css-options'
   | 'custom-handlers'
   | 'custom-resolver-missing'
+  | 'later-change'
   | 'node-env-fallback'
   | 'rules-conflict'
-  | 'static-value-changed-later'
   | 'static-var-read-before-declaration';
 
 const reported = new Set<string>();
@@ -87,33 +88,32 @@ export const warnStaticVarReadBeforeDeclaration = ({
 };
 
 /**
- * Reports, once per place, code that may change a value after its declaration
- * when `eval.strategy` "static" uses the value of the declaration.
+ * Reports, once per place and value, code that may change a value after its
+ * declaration when `eval.strategy` "hybrid" and "static" use the declared one.
  */
-export const warnStaticValueChangedLater = ({
-  column,
+export const warnLaterChange = ({
   filename,
-  line,
   name,
-}: {
-  /** Zero-based. */
-  column: number;
-  filename: string;
-  line: number;
-  name: string;
-}): void => {
-  const place = `${filename}:${line}:${column + 1}`;
+  place,
+}: LaterChange): void => {
+  const where = place
+    ? `${filename}:${place.line}:${place.column + 1}`
+    : filename;
   warnOnce(
-    'static-value-changed-later',
+    'later-change',
     () => {
       // eslint-disable-next-line no-console
       console.warn(
-        `[wyw-in-js] ${place}: this code may change \`${name}\` after its declaration. ` +
-          'eval.strategy "static" does not run it and uses the value from the declaration, so the styles may differ from what the program computes. ' +
-          `Give \`${name}\` its final value where it is declared, or use eval.strategy "hybrid".`
+        `[wyw-in-js] ${where}: this ${
+          place ? 'code' : 'file'
+        } may change \`${name}\` after its declaration. ` +
+          'The styles use the declared value, which can differ from what the program computes. ' +
+          'In wyw-in-js 3.0, eval.strategy "hybrid" will run this file to get the final value, so the styles can change or the build can stop, and "static" will stop the build. ' +
+          `Give \`${name}\` its final value where it is declared, instead of changing it later. ` +
+          `If this is a call that only reads its argument, pass a copy in this call, for example \`{ ...${name} }\`, or \`[...${name}]\` for an array.`
       );
     },
-    place
+    `${where}\0${name}`
   );
 };
 

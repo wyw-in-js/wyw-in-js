@@ -96,6 +96,28 @@ module.exports = {
   A Rollup plugin such as `@rollup/plugin-replace` can put a value into an imported file. 2.x does not see that value,
   and the warning does not take it into account. 3.0 will use it.
 
+  **Values that a file changes later, in 2.x and 3.0.** A file can change an object or a `let` variable that it exports,
+  after the declaration:
+
+  ```js
+  export const theme = { gap: 5 };
+  const alias = theme;
+  alias.gap = 3;
+  ```
+
+  The program computes `3` for `theme.gap`. A style in another file gets `3` with `execute`. With `hybrid` and `static` it
+  gets `5`, the declared value, and 2.x prints a warning. In 3.0 `hybrid` will run the file and use the final value, so the
+  CSS of such a style can change, or the build can stop if the file cannot run at build time. `static` will stop the
+  build. To avoid this, give the object its final value where it is declared: `export const theme = { gap: 3 };`.
+
+  A function from another file may change the object that it gets, so `if (dev) { log(theme); }` prints the warning even if
+  `log` only reads it. Pass a copy in the call itself: `log({ ...theme })`.
+
+  There is no warning for a simple top-level statement that changes the object by its own name, such as `theme.gap = 3;`
+  or `Object.assign(theme, { gap: 3 });`: `hybrid` already runs the file for it, and `static` stops the build. Some
+  changes are not noticed, for example `const dark = merge(theme, { gap: 3 })` with a `merge` from another file that
+  changes `theme`. The style then gets `5` without a warning, and `execute` gives `3`.
+
   `eval.runtime` selects the runtime used by the build-time evaluator. The current runtime is `nodejs`.
 
   `eval.errors` controls evaluator fallback errors:

@@ -24,9 +24,20 @@ export type ExportTarget =
       source: string;
     };
 
+/** Code that may change `name` after its declaration. */
+export type LaterChange = {
+  filename: string;
+  name: string;
+  /** The column is zero-based. Not known for some places in generated code. */
+  place?: { column: number; line: number };
+};
+
 export type StaticExportResult = {
   callable?: 'zero-arg';
   dependencies: string[];
+  // Those of the declarations that the value was computed from, in this file
+  // and in the files the value comes from.
+  laterChanges?: ReadonlySet<LaterChange>;
   // Those that the value was computed with, in this file and in the files the
   // value comes from.
   nodeEnvFallbacks?: ReadonlySet<OxcNodeEnvFallback>;
@@ -55,14 +66,17 @@ export type StaticExportOutcome = StaticExportRefusal | StaticExportResult;
 // `${filename}\0${exportedName}`, and the resolved file of each `export *`
 // source, keyed by `${importer}\0${source}` (null when it does not resolve).
 // Resolving a source does not depend on the name looked up through it.
-// `nodeEnvFallbacks` collects those of the export or candidate in progress.
+// `laterChanges` and `nodeEnvFallbacks` collect those of the export or candidate
+// in progress.
 export type StaticExportMemo = {
+  laterChanges: Set<LaterChange>;
   nodeEnvFallbacks: Set<OxcNodeEnvFallback>;
   outcomes: Map<string, StaticExportOutcome>;
   starSources: Map<string, string | null>;
 };
 
 export const createStaticExportMemo = (): StaticExportMemo => ({
+  laterChanges: new Set(),
   nodeEnvFallbacks: new Set(),
   outcomes: new Map(),
   starSources: new Map(),
@@ -163,9 +177,8 @@ export type Range = {
 };
 
 export type StaticExpressionDependencies = {
-  // A place that may change a value the expression reads through another name,
-  // in a block or in the initializer of another variable, after its
-  // declaration. The value of the expression is the one of the declaration.
+  // Code that may change a value that the expression reads, after the
+  // declaration of that value.
   changedLater?: { name: string; node: Node };
   imports: ImportBinding[];
 };

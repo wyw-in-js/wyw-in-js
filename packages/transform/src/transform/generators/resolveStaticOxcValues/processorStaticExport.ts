@@ -18,6 +18,7 @@ import {
   parseProgram,
 } from './environment';
 import { findExportTarget } from './exportTargets';
+import { addLaterChange, withoutLaterChanges } from './laterChanges';
 import {
   collectOpaqueRuntimeImportProof,
   resolveImportAsOpaqueRuntime,
@@ -42,6 +43,7 @@ import {
 } from './processorStaticModel';
 import { bindStaticResolvedValue } from './staticExpression';
 import type {
+  LaterChange,
   OpaqueRuntimeImportProof,
   StaticExportMemo,
   StaticExportResolverContext,
@@ -88,6 +90,21 @@ const isProcessorArtifactValue = (
   );
 };
 
+// The values of the candidates go into the styles of the file, which warns about
+// them itself. Only a value that a processor computes from them needs these.
+const candidateLaterChanges = new WeakMap<
+  StaticMetadataPreevalResult,
+  Set<LaterChange>
+>();
+
+const getCandidateLaterChanges = (
+  preevalResult: StaticMetadataPreevalResult
+): Set<LaterChange> => {
+  const result = candidateLaterChanges.get(preevalResult) ?? new Set();
+  candidateLaterChanges.set(preevalResult, result);
+  return result;
+};
+
 function* resolvePreevalStaticValueCandidates(
   action: ITransformAction,
   filename: string,
@@ -102,6 +119,12 @@ function* resolvePreevalStaticValueCandidates(
   const staticValueCache =
     preevalResult.staticValueCache ?? new Map<string, unknown>();
   const opaqueRuntimeMemo = new Map<string, OpaqueRuntimeImportProof | null>();
+  const candidateMemo = {
+    ...memo,
+    laterChanges: getCandidateLaterChanges(preevalResult),
+  };
+  // A guard only checks that a value is a primitive.
+  const guardMemo = withoutLaterChanges(memo);
 
   for (const candidate of preevalResult.staticValueCandidates ?? []) {
     if (staticValueCache.has(candidate.name)) {
@@ -162,7 +185,7 @@ function* resolvePreevalStaticValueCandidates(
         filename,
         binding,
         stack,
-        memo
+        candidateMemo
       );
       if (!resolved) {
         resolvedAll = false;
@@ -190,7 +213,7 @@ function* resolvePreevalStaticValueCandidates(
           filename,
           binding,
           stack,
-          memo
+          guardMemo
         );
         if (!resolved) {
           resolvedAll = false;
@@ -356,6 +379,9 @@ export function* resolveProcessorStaticExport(
         reason: 'static-value-cache',
         status: 'resolved',
       });
+      getCandidateLaterChanges(preevalResult).forEach((change) =>
+        memo.laterChanges.add(change)
+      );
 
       return {
         dependencies: [filename, ...staticCandidateResolution.dependencies],
@@ -514,6 +540,12 @@ export function* resolveProcessorStaticExport(
     return null;
   }
 
+  addLaterChange(
+    memo,
+    filename,
+    preparedTarget.evaluationCode ?? preevalCode,
+    preparedTarget.dependencies
+  );
   let resolvedValue = value;
   if (processorObjectAssignAliases && isStaticWYWMetaValue(value)) {
     const aliasValues = yield* resolveObjectAssignAliasValues(
