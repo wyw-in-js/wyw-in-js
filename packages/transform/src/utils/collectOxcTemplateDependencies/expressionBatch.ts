@@ -10,6 +10,7 @@ import { resolveBindingAt, getSourceLocation } from './scopeAnalysis';
 import { addHoistedCode, expressionSpanKey } from './snapshotReplay';
 import { allocateExpressionName } from './staticLocalPlanning';
 import * as recursiveProof from './recursiveProof';
+import * as staticCallProof from './staticCallProof';
 import { collectPureAnnotatedInvocationSpans } from './pureAnnotations';
 import { createVarReadRule } from './staticEvaluationSafety';
 import type {
@@ -145,6 +146,7 @@ export const createExpressionExtractor = ({
       rootMutationsByBinding: analysis.rootMutationsByBinding,
       staticBindings,
       staticCallProof: recursiveProof.create(),
+      staticCallProofs: staticCallProof.createProofs(),
       staticImportAliases: new Map(),
       staticValueCandidates: [],
       staticValues: [],

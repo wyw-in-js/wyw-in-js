@@ -61,6 +61,7 @@ import {
 } from './staticLocalPlanning';
 import { inferSnapshotExpressionKind } from './snapshotValueAnalysis';
 import * as recursiveProof from './recursiveProof';
+import * as staticCallProof from './staticCallProof';
 import type {
   Binding,
   ExtractedExpression,
@@ -381,6 +382,8 @@ const evaluateExtractedExpression = (
   const earlier = evaluateStaticOutcome(expression, {
     ...ctx,
     nodeEnvFallbacks,
+    // Proofs that have read a `var` by the other rule do not hold here.
+    staticCallProofs: staticCallProof.createProofs(),
     varReadRule: createVarReadRule(true),
   });
   return earlier.kind === 'known'
@@ -811,6 +814,7 @@ const extractExpression = (
       ...ctx,
       pureAnnotatedInvocationSpans,
       staticCallProof: recursiveProof.create(),
+      staticCallProofs: staticCallProof.createProofs(),
     };
     const probe = expressionHasNestedCallTimeUncertainty(expression, probeCtx)
       ? null

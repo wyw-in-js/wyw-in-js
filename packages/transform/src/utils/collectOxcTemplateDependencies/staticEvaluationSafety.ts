@@ -463,7 +463,12 @@ export const isVarUnassignedAtRead = (
 
   const { end } = binding.declarator;
   const atSourcePosition = ctx.currentExpressionStart < end;
-  if (!binding.isRoot || ctx.varReadRule.sourcePosition) {
+  if (!binding.isRoot) {
+    return atSourcePosition;
+  }
+
+  ctx.proofReads?.varEnds.add(end);
+  if (ctx.varReadRule.sourcePosition) {
     return atSourcePosition;
   }
 

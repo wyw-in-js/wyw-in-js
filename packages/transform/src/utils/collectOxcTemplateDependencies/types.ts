@@ -224,6 +224,35 @@ export type VarReadRule = {
   readonly sourcePosition: boolean;
 };
 
+/** What the answer of a proof depends on besides its values. */
+export type StaticCallProofReads = {
+  /** The names and the cached values that had no value. */
+  missingNames: Set<string>;
+  refusedCalls: Set<Node>;
+  /** Where the `var` declarations end: before that point they are unassigned. */
+  varEnds: Set<number>;
+};
+
+/** Whether a call is pure, with what its proof has read. */
+export type StaticCallProof = {
+  decidedByExecutionPoint: boolean;
+  executionPoint: number;
+  /** `null` when the answer depends on the values of who asks. */
+  isPure: boolean | null;
+  node: Node;
+  nodeEnvFallbacks: ReadonlySet<OxcNodeEnvFallback>;
+  reads: StaticCallProofReads;
+  values: ReadonlyMap<string, unknown>;
+};
+
+export type StaticCallProofs = {
+  found: Map<Node, StaticCallProof[]>;
+  /** The names that an evaluation knows from the start, with their values. */
+  names: ReadonlyMap<string, unknown>;
+  /** The proofs of the pure calls in the order in which they were found. */
+  pure: StaticCallProof[];
+};
+
 export type ExtractionContext = {
   bindingIndex: BindingIndex;
   callableMutationHints: () => CallableMutationHints;
@@ -248,6 +277,8 @@ export type ExtractionContext = {
   nodeEnvFallbacks?: Set<OxcNodeEnvFallback>;
   processorManagedExpressionSpans: Set<string>;
   program: Program;
+  /** Collects them while a call is being proved, see `staticCallProof`. */
+  proofReads?: StaticCallProofReads;
   pureAnnotatedInvocationSpans: Set<string>;
   replacements: OxcEdit[];
   rootMutationHazardGuardsByBinding: MutationHazardGuardMap;
@@ -258,6 +289,7 @@ export type ExtractionContext = {
   staticBindings?: StaticBindings;
   staticImportAliases: Map<string, string>;
   staticCallProof: RecursiveProofState<Node>;
+  staticCallProofs: StaticCallProofs;
   staticValueCandidates: OxcStaticValueCandidate[];
   staticValues: OxcStaticValue[];
   usedNames: Set<string>;
