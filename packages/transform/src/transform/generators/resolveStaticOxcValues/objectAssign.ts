@@ -465,7 +465,9 @@ export function* resolveObjectAssignAliasExpressionValue(
       start: expression.start,
     },
     env,
-    getStaticBindings(action)
+    getStaticBindings(action),
+    undefined,
+    memo.nodeEnvFallbacks
   );
   return isStaticObjectAssignAliasValue(value)
     ? {

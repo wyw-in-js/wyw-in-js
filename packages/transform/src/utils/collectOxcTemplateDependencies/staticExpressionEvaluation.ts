@@ -31,7 +31,8 @@ const evaluateOxcStaticResultAt = (
   expressionSpan: ExpressionSpan,
   env: Map<string, unknown>,
   staticBindings: StaticBindings | undefined,
-  processorManagedExpressionSpans: ExpressionSpan[]
+  processorManagedExpressionSpans: ExpressionSpan[],
+  nodeEnvFallbacks?: ExtractionContext['nodeEnvFallbacks']
 ): StaticResult => {
   const program = parseOxc(code, filename);
   const analysis = analyzeProgram(program, {
@@ -60,6 +61,7 @@ const evaluateOxcStaticResultAt = (
     hoistedDeclarations: new Map(),
     hoistedDeclarationsByInsertionPoint: new Map(),
     loc: createOxcLocationLookup(code),
+    nodeEnvFallbacks,
     processorManagedExpressionSpans: new Set(
       processorManagedExpressionSpans.map(expressionSpanKey)
     ),
@@ -93,7 +95,8 @@ export const evaluateOxcStaticExpressionAt = (
   expressionSpan: ExpressionSpan,
   env: Map<string, unknown> = new Map(),
   staticBindings?: StaticBindings,
-  processorManagedExpressionSpans: ExpressionSpan[] = []
+  processorManagedExpressionSpans: ExpressionSpan[] = [],
+  nodeEnvFallbacks?: ExtractionContext['nodeEnvFallbacks']
 ): unknown | undefined =>
   toLegacyStaticValue(
     evaluateOxcStaticResultAt(
@@ -102,7 +105,8 @@ export const evaluateOxcStaticExpressionAt = (
       expressionSpan,
       env,
       staticBindings,
-      processorManagedExpressionSpans
+      processorManagedExpressionSpans,
+      nodeEnvFallbacks
     )
   );
 
@@ -129,7 +133,8 @@ const evaluateOxcStaticSource = (
   source: string,
   filename: string,
   env: Map<string, unknown>,
-  staticBindings: StaticBindings | undefined
+  staticBindings: StaticBindings | undefined,
+  nodeEnvFallbacks?: ExtractionContext['nodeEnvFallbacks']
 ): StaticResult => {
   const code = `const __wyw_static_value = ${source};`;
   const program = parseOxcFragmentProgram(code, filename);
@@ -148,7 +153,8 @@ const evaluateOxcStaticSource = (
     { end: init.end, start: init.start },
     env,
     staticBindings,
-    []
+    [],
+    nodeEnvFallbacks
   );
 };
 
@@ -157,10 +163,17 @@ export const evaluateOxcStaticExpression = (
   source: string,
   filename: string,
   env: Map<string, unknown> = new Map(),
-  staticBindings?: StaticBindings
+  staticBindings?: StaticBindings,
+  nodeEnvFallbacks?: ExtractionContext['nodeEnvFallbacks']
 ): unknown | undefined =>
   toLegacyStaticValue(
-    evaluateOxcStaticSource(source, filename, env, staticBindings)
+    evaluateOxcStaticSource(
+      source,
+      filename,
+      env,
+      staticBindings,
+      nodeEnvFallbacks
+    )
   );
 
 export const evaluateOxcStaticOutcome = (

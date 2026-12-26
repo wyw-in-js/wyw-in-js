@@ -1,4 +1,5 @@
 export type {
+  OxcNodeEnvFallback,
   OxcStaticImportReference,
   OxcPureCallHint,
   OxcStaticValue,

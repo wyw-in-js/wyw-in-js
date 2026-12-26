@@ -109,7 +109,9 @@ export function* resolveZeroArgFunctionStaticExport(
       start: returnExpression.start,
     },
     env,
-    getStaticBindings(action)
+    getStaticBindings(action),
+    undefined,
+    memo.nodeEnvFallbacks
   );
   return isOxcStaticSerializableValue(value)
     ? {
