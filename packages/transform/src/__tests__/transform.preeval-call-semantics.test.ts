@@ -286,6 +286,64 @@ describe('preeval-call manifest semantics', () => {
     }
   });
 
+  it('warns when an argument is an object that its file may change later', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'wyw-preeval-call-'));
+    const packageName = writePreevalProcessorPackage(root);
+    const entryFile = join(root, 'entry.js');
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    writeFileSync(
+      join(root, 'theme.js'),
+      dedent`
+        export const theme = { tone: 'light' };
+        const alias = theme;
+        alias.tone = 'dark';
+        export const other = { tone: 'light' };
+        if (theme) other.tone = 'dark';
+      `
+    );
+    // No bundler asks for this file, so it cannot warn about its own styles.
+    writeFileSync(
+      join(root, 'sheet.js'),
+      dedent`
+        import { fxStyle } from '${packageName}';
+        import { other, theme } from './theme.js';
+
+        // The call only reads a primitive of an object that no style uses.
+        globalThis.toneOfOther?.(other.tone);
+        export const sheet = fxStyle({ accent: null }, { tone: theme.tone });
+      `
+    );
+    writeFileSync(
+      entryFile,
+      dedent`
+        import { css } from 'test-css-processor';
+        import { sheet } from './sheet.js';
+
+        export const className = css\`
+          color: ${'${sheet.tokens.accent}'};
+        \`;
+      `
+    );
+
+    try {
+      const result = await runTransform(root, entryFile);
+
+      expect(result.cssText).toContain('color:var(--fx-light-accent)');
+      expect(result.code).not.toContain('./sheet.js');
+      expect(warn.mock.calls).toEqual([
+        [
+          expect.stringMatching(
+            /theme\.js:3:1: this code may change `theme` after/
+          ),
+        ],
+      ]);
+    } finally {
+      warn.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('falls back to eval when the preeval module throws, keeping its diagnostic', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wyw-preeval-call-'));
     const packageName = writePreevalProcessorPackage(root);

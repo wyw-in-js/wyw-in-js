@@ -8,6 +8,7 @@ import {
 } from '../../../utils/collectOxcTemplateDependencies';
 import type { ITransformAction, SyncScenarioFor } from '../../types';
 import { getStaticBindings } from './environment';
+import { addLaterChange } from './laterChanges';
 import { bindStaticResolvedValue, unwrapExpression } from './staticExpression';
 import { collectStaticExpressionDependencies } from './staticExpressionDependencies';
 import type {
@@ -113,12 +114,15 @@ export function* resolveZeroArgFunctionStaticExport(
     undefined,
     memo.nodeEnvFallbacks
   );
-  return isOxcStaticSerializableValue(value)
-    ? {
-        callable: 'zero-arg',
-        dependencies: [...dependencies],
-        sideEffectDependencies: [...sideEffectDependencies],
-        value,
-      }
-    : null;
+  if (!isOxcStaticSerializableValue(value)) {
+    return null;
+  }
+
+  addLaterChange(memo, filename, code, staticDependencies);
+  return {
+    callable: 'zero-arg',
+    dependencies: [...dependencies],
+    sideEffectDependencies: [...sideEffectDependencies],
+    value,
+  };
 }

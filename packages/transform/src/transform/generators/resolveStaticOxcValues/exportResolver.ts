@@ -20,6 +20,7 @@ import {
   findExportTarget,
   typeScriptEnumStaticExportValue,
 } from './exportTargets';
+import { addLaterChange } from './laterChanges';
 import { addGeneratedNodeEnvFallbacks } from './nodeEnvFallbacks';
 import { resolveObjectAssignStaticExport } from './objectAssignStaticExport';
 import { resolveProcessorStaticExport } from './processorStaticExport';
@@ -134,8 +135,9 @@ function* resolveImportOutcome(
   };
 }
 
-// Resolves one export with its own list of NODE_ENV fallbacks, and adds that
-// list to the one of the export or candidate that uses the value.
+// Resolves one export with its own lists of later changes and NODE_ENV
+// fallbacks, and adds them to those of the export or candidate that uses the
+// value.
 function* resolveExportOutcome(
   action: ITransformAction,
   filename: string,
@@ -148,9 +150,10 @@ function* resolveExportOutcome(
     filename,
     exportedName,
     stack,
-    { ...memo, nodeEnvFallbacks: new Set() }
+    { ...memo, laterChanges: new Set(), nodeEnvFallbacks: new Set() }
   );
   if (!isStaticExportRefusal(outcome)) {
+    outcome.laterChanges?.forEach((item) => memo.laterChanges.add(item));
     outcome.nodeEnvFallbacks?.forEach((item) =>
       memo.nodeEnvFallbacks.add(item)
     );
@@ -224,9 +227,13 @@ function* resolveOwnExportOutcome(
     },
   };
   const finish = (result: StaticExportResult | null): StaticExportOutcome => {
-    const { nodeEnvFallbacks } = memo;
+    const { laterChanges, nodeEnvFallbacks } = memo;
     const outcome = result
-      ? { ...result, ...(nodeEnvFallbacks.size > 0 && { nodeEnvFallbacks }) }
+      ? {
+          ...result,
+          ...(laterChanges.size > 0 && { laterChanges }),
+          ...(nodeEnvFallbacks.size > 0 && { nodeEnvFallbacks }),
+        }
       : refusal(checked);
     memo.outcomes.set(memoKey, outcome);
     stack.delete(memoKey);
@@ -656,6 +663,7 @@ function* resolveOwnExportOutcome(
     return finish(null);
   }
 
+  addLaterChange(memo, filename, code, staticDependencies);
   const result = {
     dependencies: [...dependencies],
     sideEffectDependencies: [...sideEffectDependencies],

@@ -7,6 +7,7 @@ import { getOxcNodeChildren } from '../../../utils/oxc/ast';
 import type { ITransformAction, SyncScenarioFor } from '../../types';
 import { getStaticBindings } from './environment';
 import { findExportTarget } from './exportTargets';
+import { withoutLaterChanges } from './laterChanges';
 import {
   findTopLevelConstExpression,
   hasTopLevelBinding,
@@ -617,6 +618,9 @@ export function* resolveObjectAssignAliasValues(
   const sideEffectDependencies = new Set<string>();
   const values: Record<string, unknown>[] = [];
   const ignoredMutableCallArgumentNames = new Set<string>();
+  // A style that reads such a member makes the file run, unless the member is a
+  // component. A later change of that one is not reported.
+  const aliasMemo = withoutLaterChanges(memo);
   aliases.forEach((alias) => {
     const name = rootIdentifierName(alias);
     if (name) {
@@ -633,7 +637,7 @@ export function* resolveObjectAssignAliasValues(
       alias,
       ignoredMutableCallArgumentNames,
       stack,
-      memo,
+      aliasMemo,
       resolvers
     );
     if (!aliasValue) {

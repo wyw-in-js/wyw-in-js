@@ -19,6 +19,7 @@ import {
   type StaticRejectionReason,
 } from './environment';
 import { resolveImportValue } from './exportResolver';
+import { withoutLaterChanges } from './laterChanges';
 import { resolveImportAsOpaqueRuntime } from './opaqueRuntime';
 import {
   bindStaticResolvedValue,
@@ -26,6 +27,7 @@ import {
   parseStaticExpressionSource,
 } from './staticExpression';
 import type {
+  LaterChange,
   OpaqueRuntimeImportProof,
   StaticExportMemo,
   StaticExportResult,
@@ -134,7 +136,8 @@ export function* resolveCandidateValue(
     return null;
   };
   const nodeEnvFallbacks = new Set(candidate.nodeEnvFallbacks);
-  const memo = { ...resolutionMemo, nodeEnvFallbacks };
+  const laterChanges = new Set<LaterChange>();
+  const memo = { ...resolutionMemo, laterChanges, nodeEnvFallbacks };
   const env = new Map<string, unknown>();
   const dependencies = new Set<string>();
   const sideEffectDependencies = new Set<string>();
@@ -221,6 +224,8 @@ export function* resolveCandidateValue(
     });
   }
 
+  // A guard only checks that a value is a primitive; the style does not use it.
+  const guardMemo = withoutLaterChanges(memo);
   for (const guard of candidate.mutationGuards ?? []) {
     const guardEnv = new Map<string, unknown>();
     let resolvedGuard = true;
@@ -229,7 +234,7 @@ export function* resolveCandidateValue(
         action,
         filename,
         item,
-        memo
+        guardMemo
       );
       if (!resolved) {
         resolvedGuard = false;
@@ -341,6 +346,7 @@ export function* resolveCandidateValue(
 
   return {
     dependencies: [...dependencies],
+    laterChanges,
     nodeEnvFallbacks,
     sideEffectDependencies: [...sideEffectDependencies],
     sideEffectImportLocals: [...sideEffectImportLocals],

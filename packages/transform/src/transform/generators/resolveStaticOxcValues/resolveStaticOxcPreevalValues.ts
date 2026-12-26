@@ -6,7 +6,10 @@ import { stripQueryAndHash } from '@wyw-in-js/shared';
 
 import { getEvalStrategy } from '../../../utils/evalStrategy';
 import { remapPureCallHints } from '../../../utils/pureCallHintSourceMap';
-import { warnNodeEnvFallback } from '../../helpers/onceWarnings';
+import {
+  warnLaterChange,
+  warnNodeEnvFallback,
+} from '../../helpers/onceWarnings';
 import type { ITransformAction, SyncScenarioFor } from '../../types';
 import {
   resolveCandidateValue,
@@ -307,6 +310,7 @@ export function* resolveStaticOxcPreevalValues(
       } else {
         staticValueCache.set(candidate.name, resolved.value);
       }
+      resolved.laterChanges?.forEach(warnLaterChange);
       resolved.nodeEnvFallbacks?.forEach(warnNodeEnvFallback);
       hasKnownStaticCandidate = true;
       candidate.imports.forEach((item) =>

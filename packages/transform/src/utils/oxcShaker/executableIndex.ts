@@ -77,7 +77,7 @@ const getMutationPath = (
     : null;
 };
 
-const getMutationCallTargetNode = (node: Node): Node | null => {
+export const getMutationCallTargetNode = (node: Node): Node | null => {
   if (node.type !== 'CallExpression') {
     return null;
   }
