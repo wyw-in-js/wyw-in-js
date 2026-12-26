@@ -1,5 +1,17 @@
 # @wyw-in-js/parcel-transformer
 
+## 2.9.0
+
+### Minor Changes
+
+- Bump versions
+
+### Patch Changes
+
+- Updated dependencies
+  - @wyw-in-js/shared@2.9.0
+  - @wyw-in-js/transform@2.9.0
+
 ## 2.8.1
 
 ### Patch Changes

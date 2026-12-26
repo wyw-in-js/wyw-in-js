@@ -115,6 +115,8 @@ interface Walk {
   readonly observed?: ReadonlyMap<RequestId, ObservedFile>;
   /** The facets of the nodes that the walk found stale. */
   readonly stale: Map<RequestId, Set<FacetKind>>;
+  /** The latest change of or below each of these nodes. */
+  readonly staleSince: Map<RequestId, number>;
   readonly token?: object;
   readonly visited: Set<RequestId>;
 }
@@ -251,6 +253,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
       edges.facets.forEach((facet) => {
         if (facet.latest <= facet.generation) return;
         facetChanged = true;
+        this.graph.recordClosureChange(id, facet.latest);
         if (facet.kind === 'entrypoints') dependencyChanged = true;
         else markStale(walk, id, facet.kind);
       });
@@ -323,6 +326,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
       keyOf: (request) => toCacheKey(request, salt),
       memo: new Map(),
       stale: new Map(),
+      staleSince: new Map(),
       visited: new Set([id]),
     };
     let latest = this.graph.changedAt(toDiskPath(id)) ?? 0;
@@ -365,6 +369,9 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
 
   /** Evicts the stale facets that `walk` found, as they are now. */
   private evictStale(walk: Walk): void {
+    walk.staleSince.forEach((latest, id) => {
+      this.graph.recordClosureChange(id, latest);
+    });
     walk.stale.forEach((kinds, id) => {
       const facets = this.cache.facets();
       const key = walk.keyOf(id);
@@ -388,6 +395,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
       memo: new Map(),
       observed,
       stale: new Map(),
+      staleSince: new Map(),
       token,
       visited,
     };
@@ -614,7 +622,7 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
     path: ReadonlySet<RequestId>,
     options: VisitOptions
   ): Visit {
-    const ownChange = this.graph.changedAt(toDiskPath(id)) ?? 0;
+    const ownChange = this.graph.changedForReaders(id, walk.keyOf(id));
     if (walk.observed === undefined) {
       // A facet carries over an invalidation edge the changes of that file.
       if (options.kind === 'invalidation' || walk.visited.has(id)) {
@@ -724,9 +732,10 @@ export class ModuleGraphChanges<TEntrypoint extends IBaseCachedEntrypoint> {
     edges.facets.forEach((facet) => {
       if (max(ownChange, facet.latest) > facet.generation) {
         markStale(walk, id, facet.kind);
+        walk.staleSince.set(id, max(ownChange, edges.latest));
       }
     });
-    const latest = max(ownChange, edges.latest);
+    const latest = max(this.graph.changedForReaders(id, key), edges.latest);
 
     if (observation === 'stat' && graphIsUnknown) {
       if (!allowUnknownGraph) {

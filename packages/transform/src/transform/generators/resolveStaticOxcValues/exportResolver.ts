@@ -4,6 +4,7 @@ import {
   evaluateOxcStaticExpressionAt,
   isOxcStaticSerializableValue,
   lookupStaticBinding,
+  type OxcNodeEnvFallback,
 } from '../../../utils/collectOxcTemplateDependencies';
 import { getOxcExportTable } from '../../../utils/oxcExportTable';
 import type { ITransformAction, SyncScenarioFor } from '../../types';
@@ -23,6 +24,7 @@ import {
   findExportTarget,
   typeScriptEnumStaticExportValue,
 } from './exportTargets';
+import { addGeneratedNodeEnvFallbacks } from './nodeEnvFallbacks';
 import { resolveObjectAssignStaticExport } from './objectAssignStaticExport';
 import { resolveProcessorStaticExport } from './processorStaticExport';
 import { resolveStarExport } from './starExports';
@@ -136,10 +138,35 @@ function* resolveImportOutcome(
   };
 }
 
+// Resolves one export with its own list of NODE_ENV fallbacks, and adds that
+// list to the one of the export or candidate that uses the value.
+function* resolveExportOutcome(
+  action: ITransformAction,
+  filename: string,
+  exportedName: string,
+  stack: Set<string>,
+  memo: StaticExportMemo
+): SyncScenarioFor<StaticExportOutcome> {
+  const outcome = yield* resolveOwnExportOutcome(
+    action,
+    filename,
+    exportedName,
+    stack,
+    { ...memo, nodeEnvFallbacks: new Set() }
+  );
+  if (!isStaticExportRefusal(outcome)) {
+    outcome.nodeEnvFallbacks?.forEach((item) =>
+      memo.nodeEnvFallbacks.add(item)
+    );
+  }
+
+  return outcome;
+}
+
 // Resolves one export. A refusal carries the export file, the star sources
 // it checked and the files of the nested refusals; the files of a nested
 // resolved value are not kept with it.
-function* resolveExportOutcome(
+function* resolveOwnExportOutcome(
   action: ITransformAction,
   filename: string,
   exportedName: string,
@@ -201,7 +228,10 @@ function* resolveExportOutcome(
     },
   };
   const finish = (result: StaticExportResult | null): StaticExportOutcome => {
-    const outcome = result ?? refusal(checked);
+    const { nodeEnvFallbacks } = memo;
+    const outcome = result
+      ? { ...result, ...(nodeEnvFallbacks.size > 0 && { nodeEnvFallbacks }) }
+      : refusal(checked);
     memo.outcomes.set(memoKey, outcome);
     stack.delete(memoKey);
     setStaticExportCachedResult(
@@ -213,6 +243,28 @@ function* resolveExportOutcome(
     );
     return outcome;
   };
+
+  function* resolveProcessorExport(): SyncScenarioFor<StaticExportResult | null> {
+    const nodeEnvFallbacks = new Set<OxcNodeEnvFallback>();
+    const result = yield* resolveProcessorStaticExport(
+      action,
+      filename,
+      code,
+      codeHash,
+      program,
+      exportedName,
+      stack,
+      { ...memo, nodeEnvFallbacks },
+      frame
+    );
+    addGeneratedNodeEnvFallbacks(
+      nodeEnvFallbacks,
+      filename,
+      code,
+      memo.nodeEnvFallbacks
+    );
+    return result;
+  }
 
   const cachedResult = getStaticExportCachedResult(
     action,
@@ -422,17 +474,7 @@ function* resolveExportOutcome(
       reason: 'unsupported-expression',
       status: 'rejected',
     });
-    const metadataResult = yield* resolveProcessorStaticExport(
-      action,
-      filename,
-      code,
-      codeHash,
-      program,
-      exportedName,
-      stack,
-      memo,
-      frame
-    );
+    const metadataResult = yield* resolveProcessorExport();
     if (metadataResult) {
       debugStaticResolve(action, {
         exported: exportedName,
@@ -608,20 +650,11 @@ function* resolveExportOutcome(
     },
     env,
     getStaticBindings(action),
-    sourcePreevalForExpression?.processorManagedExpressionSpans
+    sourcePreevalForExpression?.processorManagedExpressionSpans,
+    memo.nodeEnvFallbacks
   );
   if (!isOxcStaticSerializableValue(value)) {
-    const metadataResult = yield* resolveProcessorStaticExport(
-      action,
-      filename,
-      code,
-      codeHash,
-      program,
-      exportedName,
-      stack,
-      memo,
-      frame
-    );
+    const metadataResult = yield* resolveProcessorExport();
     if (metadataResult) {
       debugStaticResolve(action, {
         exported: exportedName,

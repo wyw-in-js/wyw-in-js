@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -129,6 +129,59 @@ describe('transform worker pool', () => {
 
     expect(result.code).toBe(code);
     expect(result.cssText).toBeUndefined();
+  });
+
+  it('reports a NODE_ENV fallback at most once per worker', async () => {
+    const log = join(root, 'warnings.log');
+    const workerFile = join(root, 'logging-worker.mjs');
+    writeFileSync(
+      workerFile,
+      `import { appendFileSync } from 'node:fs';
+      console.warn = (message) =>
+        appendFileSync(${JSON.stringify(log)}, message + '\\n');
+      await import(${JSON.stringify(
+        pathToFileURL(resolve(__dirname, '..', 'worker.ts')).href
+      )});\n`
+    );
+    const theme = join(root, 'theme.ts');
+    writeFileSync(
+      theme,
+      `export const color = process.env.NODE_ENV === '${process.env.NODE_ENV}' ? 'red' : 'blue';`
+    );
+    const workers = 2;
+    const loggingPool = new TransformWorkerPool({
+      workerUrl: pathToFileURL(workerFile),
+      workers,
+    });
+    try {
+      const scope = loggingPool.createScope({
+        asyncResolveKey: 'test:resolver',
+        pluginOptions: { configFile },
+        root,
+      });
+      const results = await Promise.all(
+        ['a', 'b', 'c', 'd', 'e', 'f'].map((name) =>
+          scope.transform({
+            asyncResolve: async (what) =>
+              what === 'test-css-processor' ? processorFile : theme,
+            code: [
+              "import { css } from 'test-css-processor';",
+              "import { color } from './theme';",
+              `export const ${name} = css\`color: \${color};\`;`,
+            ].join('\n'),
+            filename: join(root, `${name}.ts`),
+          })
+        )
+      );
+
+      results.forEach(({ cssText }) => expect(cssText).toContain('color:blue'));
+      const warnings = readFileSync(log, 'utf8').trim().split('\n');
+      expect(new Set(warnings).size).toBe(1);
+      expect(warnings[0]).toContain(`${theme}:1:22: `);
+      expect(warnings.length).toBeLessThanOrEqual(workers);
+    } finally {
+      await loggingPool.dispose();
+    }
   });
 
   it('runs transforms again after a worker runs out of memory', async () => {

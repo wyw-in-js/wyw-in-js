@@ -1,5 +1,6 @@
 import type { Expression, Node, Program } from 'oxc-parser';
 
+import type { OxcNodeEnvFallback } from '../../../utils/collectOxcTemplateDependencies';
 import type { runOxcPreevalStage } from '../../../utils/oxcPreevalStage';
 import type { ITransformAction, SyncScenarioFor } from '../../types';
 
@@ -26,6 +27,9 @@ export type ExportTarget =
 export type StaticExportResult = {
   callable?: 'zero-arg';
   dependencies: string[];
+  // Those that the value was computed with, in this file and in the files the
+  // value comes from.
+  nodeEnvFallbacks?: ReadonlySet<OxcNodeEnvFallback>;
   // True when the candidate's value is a runtime callback (function)
   // already represented in the bundle as the locally-defined `_exp =
   // () => ...` arrow. The file does not need evalFile because of this
@@ -51,12 +55,15 @@ export type StaticExportOutcome = StaticExportRefusal | StaticExportResult;
 // `${filename}\0${exportedName}`, and the resolved file of each `export *`
 // source, keyed by `${importer}\0${source}` (null when it does not resolve).
 // Resolving a source does not depend on the name looked up through it.
+// `nodeEnvFallbacks` collects those of the export or candidate in progress.
 export type StaticExportMemo = {
+  nodeEnvFallbacks: Set<OxcNodeEnvFallback>;
   outcomes: Map<string, StaticExportOutcome>;
   starSources: Map<string, string | null>;
 };
 
 export const createStaticExportMemo = (): StaticExportMemo => ({
+  nodeEnvFallbacks: new Set(),
   outcomes: new Map(),
   starSources: new Map(),
 });

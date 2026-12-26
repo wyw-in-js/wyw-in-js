@@ -1,5 +1,18 @@
 # @wyw-in-js/webpack-loader
 
+## 2.9.0
+
+### Minor Changes
+
+- Bump versions
+
+### Patch Changes
+
+- b684138: Rebuild modules restored from the webpack persistent cache when the wyw-in-js config file in use changes, or when a config file appears that the search finds before it. `@wyw-in-js/transform` exports the experimental `getWywConfigDependencies` for integrations.
+- Updated dependencies
+  - @wyw-in-js/shared@2.9.0
+  - @wyw-in-js/transform@2.9.0
+
 ## 2.8.1
 
 ### Patch Changes

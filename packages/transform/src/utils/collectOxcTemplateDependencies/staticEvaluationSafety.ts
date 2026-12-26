@@ -504,3 +504,22 @@ export const readsAsFallbackUndefined = (
 
   return isProcessEnvValueAccess(expression, ctx, env);
 };
+
+/**
+ * Records an expression that got `result` with `process.env.NODE_ENV` counted
+ * as `undefined`, when `compute` gives another result for its real value.
+ */
+export const recordNodeEnvFallback = (
+  expression: Expression,
+  ctx: ExtractionContext,
+  result: StaticResult,
+  compute: (nodeEnv: string | undefined) => StaticResult
+): void => {
+  if (ctx.nodeEnvFallbacks && compute(process.env.NODE_ENV) !== result) {
+    ctx.nodeEnvFallbacks.add({
+      filename: ctx.filename,
+      place: ctx.loc(expression.start),
+      source: ctx.code.slice(expression.start, expression.end),
+    });
+  }
+};

@@ -2732,6 +2732,7 @@ describe('EvalBroker', () => {
     const seedStaleEvaluatedExports = () => {
       services.cache.add('exports', dep, ['value']);
       services.cache.add('entrypoints', dep, {
+        dependencies: new Map(),
         evaluated: true,
         evaluatedOnly: ['value'],
         exports: { value: 'stale' },
@@ -2782,6 +2783,7 @@ describe('EvalBroker', () => {
     const seedStaleEvaluatedExports = () => {
       services.cache.add('exports', dep, ['value']);
       services.cache.add('entrypoints', dep, {
+        dependencies: new Map(),
         evaluated: true,
         evaluatedOnly: ['value'],
         exports: { value: 'stale' },

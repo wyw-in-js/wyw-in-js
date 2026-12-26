@@ -19,6 +19,7 @@ import type {
   ExtractionContext,
   OxcPureCallHint,
   OxcStaticImportReference,
+  OxcNodeEnvFallback,
   OxcStaticVarReadFallback,
   ProgramAnalysis,
   StaticBindings,
@@ -153,6 +154,7 @@ export const createExpressionExtractor = ({
 
     const snapshotWriteFallbackBindings = new Set<Binding>();
     const pureCallHints: OxcPureCallHint[] = [];
+    const nodeEnvFallbacks: OxcNodeEnvFallback[] = [];
     const staticVarReadFallbacks: OxcStaticVarReadFallback[] = [];
     if (allowSnapshotWriteFallback) {
       expressions.forEach((expression, index) => {
@@ -181,7 +183,10 @@ export const createExpressionExtractor = ({
         expressionCode,
         hasInlinableLocalReference,
         importedFrom,
+        inlinedNodeEnvFallbacks = [],
         kind,
+        nodeEnvFallbacks: expressionNodeEnvFallbacks = [],
+        pastedNodeEnvFallbacks = [],
         pureCallHints: expressionPureCallHints = [],
         staticExpressionCode,
         staticImports,
@@ -196,6 +201,7 @@ export const createExpressionExtractor = ({
         strategy
       );
       const expName = allocateExpressionName(ctx);
+      nodeEnvFallbacks.push(...pastedNodeEnvFallbacks);
       pureCallHints.push(
         ...expressionPureCallHints.map((hint) => ({
           ...hint,
@@ -214,6 +220,7 @@ export const createExpressionExtractor = ({
           name: expName,
           value: staticValue,
         });
+        nodeEnvFallbacks.push(...expressionNodeEnvFallbacks);
         if (staticValueFromSourcePosition) {
           const { column, line } = ctx.loc(expression.start);
           staticVarReadFallbacks.push({
@@ -246,13 +253,20 @@ export const createExpressionExtractor = ({
             : guard.source;
           uniqueMutationGuards.set(key, guard);
         });
+        const candidateSource = staticExpressionCode ?? expressionCode;
         ctx.staticValueCandidates.push({
           imports: [...uniqueImports.values()],
           ...(uniqueMutationGuards.size > 0
             ? { mutationGuards: [...uniqueMutationGuards.values()] }
             : {}),
           name: expName,
-          source: staticExpressionCode ?? expressionCode,
+          ...(inlinedNodeEnvFallbacks.length > 0
+            ? { nodeEnvFallbacks: inlinedNodeEnvFallbacks }
+            : {}),
+          ...(candidateSource.includes('NODE_ENV')
+            ? { nodeEnvPlace: ctx.loc(expression.start) }
+            : {}),
+          source: candidateSource,
         });
       }
       ctx.replacements.push({
@@ -284,6 +298,7 @@ export const createExpressionExtractor = ({
       code: applyOxcEdits(code, ctx.replacements),
       dependencyNames: [...ctx.dependencyNames],
       expressionValues: ctx.expressionValues,
+      ...(nodeEnvFallbacks.length > 0 ? { nodeEnvFallbacks } : {}),
       pureCallHints,
       replacements: ctx.replacements,
       staticValueCandidates: ctx.staticValueCandidates,

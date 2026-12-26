@@ -25,7 +25,10 @@ import {
   createOxcLocationLookup,
 } from '../oxc/sourceLocations';
 import { getProcessorForImport } from '../../processors/processorLookup';
-import { warnStaticVarReadBeforeDeclaration } from '../../transform/helpers/onceWarnings';
+import {
+  warnNodeEnvFallback,
+  warnStaticVarReadBeforeDeclaration,
+} from '../../transform/helpers/onceWarnings';
 import { normalizeDeclarativeProcessorSemantics } from '../../processors/declarativeSemantics';
 import { resolveProcessorStaticClassName } from '../processorStaticSemantics';
 import { collectUsedNames } from './cleanupBindings';
@@ -323,6 +326,7 @@ export const applyOxcProcessors = (
           staticValueCandidates: [],
           staticValues: [],
         });
+  extracted.nodeEnvFallbacks?.forEach(warnNodeEnvFallback);
   extracted.staticVarReadFallbacks?.forEach(warnStaticVarReadBeforeDeclaration);
 
   const templateExpressionValues = extracted.expressionValues.map(

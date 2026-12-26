@@ -482,7 +482,7 @@ export const sessionScenarios: FreshnessScenario[] = [
       {
         do: 'transform',
         calls: [{ file: 'card2.ts' }],
-        note: 'records the new image.ts byte hash without a change version',
+        note: 'another importer reads the new bytes of image.ts first',
         expect: {
           css: { 'card2.ts': ['max-height:20px;'] },
           prepared: ['card2.ts', 'image.ts'],
@@ -503,8 +503,7 @@ export const sessionScenarios: FreshnessScenario[] = [
         calls: [{ file: 'page.ts' }],
         note:
           'the disk matches what was read last, but page.ts and card.ts read ' +
-          'the previous bytes: after invalidateForFile the loader code is ' +
-          'still reported as a change',
+          'the previous bytes: the file changed since they were built',
         expect: {
           css: { 'page.ts': ['min-height:20px-card;'] },
           prepared: ['card.ts', 'page.ts'],

@@ -59,6 +59,7 @@ import { readFileStat, type FileStat } from './fileStat';
 import { joinEdges } from './joinEdges';
 import type { LoadedSources } from './loadedSource';
 import { ModuleGraphChanges, type SourceCheck } from './moduleGraphChanges';
+import { hashContent } from '../utils/contentHash';
 
 /** The public maps of a cache: the values of the facets of its nodes. */
 export interface GraphFacets<TEntrypoint extends IBaseCachedEntrypoint> {
@@ -153,6 +154,12 @@ export class ModuleGraph<
 
   /** The generation of each file: the clock at its last change. */
   private readonly changedFiles = new Map<DiskPath, number>();
+
+  /** The latest change of or below each node that was known at its eviction. */
+  private readonly changedClosures = new Map<RequestId, number>();
+
+  /** The entrypoint edges of each node that `invalidateForFile` evicted. */
+  private readonly lostEdges = new Map<RequestId, FacetRecord>();
 
   private readonly contentHashes = new ContentHashes();
 
@@ -309,6 +316,37 @@ export class ModuleGraph<
     return this.changedFiles.get(path);
   }
 
+  /** The node `id` loses its entries; readers must know of `generation`. */
+  public recordClosureChange(id: RequestId, generation: number): void {
+    this.changedClosures.set(
+      id,
+      Math.max(generation, this.changedClosures.get(id) ?? 0)
+    );
+  }
+
+  /**
+   * The latest change that readers of the node `key` of `id` have to know of:
+   * of its own file, or below it when it lost its entries. What is published
+   * for `id` later may read fewer files, so its edges no longer lead older
+   * readers to the change. An invalidation changed nothing: it counts while the
+   * node lacks an edge that it had before.
+   */
+  public changedForReaders(id: RequestId, key: CacheKey): number {
+    const lost = this.lostEdges.get(id);
+    const edges = lost && this.edgesOf(key);
+    const lacksEdge =
+      lost !== undefined &&
+      [...lost.edges].some(([dependency, kind]) => {
+        const current = edges?.get(dependency);
+        return current !== 'output' && current !== kind;
+      });
+    return Math.max(
+      this.changedAt(toDiskPath(id)) ?? 0,
+      this.changedClosures.get(id) ?? 0,
+      lacksEdge ? lost.generation : 0
+    );
+  }
+
   /** Whether `invalidateForFile` was called for the file of `id`. */
   public isExplicit(id: RequestId): boolean {
     return this.invalidations.isExplicit(id);
@@ -402,6 +440,16 @@ export class ModuleGraph<
    */
   public invalidateFile(id: RequestId, salt: string | null): void {
     const requests = this.fileChanged(toDiskPath(id), 'explicit', salt);
+    requests.forEach((request) => {
+      const key = toCacheKey(request, salt);
+      // Only these survive the eviction: any other would count as lost at once.
+      const edges = this.entrypointEdgesOf(key);
+      if (!edges?.size) return;
+      // An earlier loss that still counts keeps its generation.
+      this.recordClosureChange(request, this.changedForReaders(request, key));
+      this.clock += 1;
+      this.lostEdges.set(request, { edges, generation: this.clock });
+    });
     new Set([id, ...requests]).forEach((request) => {
       this.changes.evictEntries(request);
     });
@@ -492,6 +540,35 @@ export class ModuleGraph<
     }
   }
 
+  /**
+   * Makes sure the graph knows the disk bytes of `id` when a value derived from
+   * them is published. `textHash` is the hash of the text the value was built
+   * from, if the value has one. A publication keeps the fingerprint the graph
+   * already has, unless it brings a text of its own that differs from it: the
+   * file may have changed since it was read, and only a check of the file may
+   * accept other bytes, because it also gives the file a new generation. The
+   * value comes from the disk, so later disk bytes are news even if a loader
+   * delivered them first.
+   */
+  public recordDiskBaseline(id: RequestId, textHash?: string): void {
+    const knownHash = this.contentHashes.get(id)?.fs;
+    if (
+      knownHash !== undefined &&
+      (textHash === undefined || textHash === knownHash)
+    ) {
+      if (this.contentHashes.getPendingSynchronization(id)?.source === 'fs') {
+        this.contentHashes.deletePendingSynchronization(id);
+      }
+      return;
+    }
+
+    const hash =
+      textHash ??
+      hashDiskContent(this.cache.fileSystem(), id) ??
+      hashContent('');
+    this.recordContentHash(id, 'fs', hash, true);
+  }
+
   /** Forgets the hashes and the loaded code of `id`. */
   public forgetFingerprint(id: RequestId): void {
     this.contentHashes.delete(id);
@@ -530,6 +607,8 @@ export class ModuleGraph<
     this.fileStats.clear();
     this.invalidations.clear();
     this.changedFiles.clear();
+    this.changedClosures.clear();
+    this.lostEdges.clear();
   }
 
   /** The keys of the facets moved under a key salt. */

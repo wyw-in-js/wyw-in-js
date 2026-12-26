@@ -1,5 +1,7 @@
 import type { EvalRule, StrictOptions } from '@wyw-in-js/shared';
 
+import type { OxcNodeEnvFallback } from '../../utils/collectOxcTemplateDependencies';
+
 /**
  * One-time warnings about the configuration and deprecated API of transform,
  * and about places in a file whose build output may change in 3.0.
@@ -15,6 +17,7 @@ type OnceWarningId =
   | 'config-css-options'
   | 'custom-handlers'
   | 'custom-resolver-missing'
+  | 'node-env-fallback'
   | 'rules-conflict'
   | 'static-value-changed-later'
   | 'static-var-read-before-declaration';
@@ -111,6 +114,36 @@ export const warnStaticValueChangedLater = ({
       );
     },
     place
+  );
+};
+
+/**
+ * Reports, once per place, an expression that `eval.strategy` "hybrid" and
+ * "static" compute as if `NODE_ENV` were not set, while it is and gives
+ * another result.
+ */
+export const warnNodeEnvFallback = ({
+  filename,
+  place,
+  source,
+}: OxcNodeEnvFallback): void => {
+  const where = place
+    ? `${filename}:${place.line}:${place.column + 1}`
+    : filename;
+  // TODO(3.0): use the real value instead; this is a breaking change.
+  warnOnce(
+    'node-env-fallback',
+    () => {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `[wyw-in-js] ${where}: \`${source}\` is computed as if \`process.env.NODE_ENV\` were not set. ` +
+          `It is "${process.env.NODE_ENV}" in this build, which gives another result. ` +
+          'eval.strategy "execute" reads the real value, and wyw-in-js 3.0 will read it with every strategy, so styles that use this expression can change or stop the build. ' +
+          'To read the real value now, set eval.strategy to "execute" or, with "hybrid", write a comparison with `String(process.env.NODE_ENV)`, ' +
+          "for example `String(process.env.NODE_ENV) === 'production'`."
+      );
+    },
+    `${where}\0${source}`
   );
 };
 

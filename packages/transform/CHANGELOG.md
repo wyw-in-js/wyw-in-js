@@ -1,5 +1,43 @@
 # @wyw-in-js/transform
 
+## 2.9.0
+
+### Minor Changes
+
+- b684138: Rebuild modules restored from the webpack persistent cache when the wyw-in-js config file in use changes, or when a config file appears that the search finds before it. `@wyw-in-js/transform` exports the experimental `getWywConfigDependencies` for integrations.
+
+### Patch Changes
+
+- 8480277: Fix stale CSS after an edit when a module that was not transformed before is the first to import the edited file, directly or through a barrel. Modules that already imported the file could keep the CSS of its previous version until its next edit or a restart, and behind an `export *` barrel the new module could get the previous value too. An edit made while the edited file was being evaluated could be missed in the same way.
+
+  For code that uses `TransformCacheCollection` directly: `checkFreshness` now reports an edit that was made before an export list, a barrel manifest, or an entrypoint without a new source text was stored for the same file. It no longer reports an edit that was undone before the check when an export list, a barrel manifest, or an entrypoint without any source text was stored in between.
+
+  Not covered: some edits behind re-exports. For example, when the edited file is itself a barrel that now defines the value, a new importer can still get the previous value on its first transform.
+
+- 664d1f5: Keep the parts of a selector with `:global()` that the CSS preprocessor dropped. In a rule for `.component`:
+
+  - `:global(.chip) { &:hover {} }` gave `.chip`, now `.chip:hover`;
+  - `:global(.dark) & {}` gave `.dark`, now `.dark .component`;
+  - `&:global(.on) {}` gave `.on`, now `.on.component`.
+
+  What to look for:
+
+  - Most changed rules get narrower and more specific. If a page relied on the wider rule, write that selector: `:global(.dark) {}`.
+  - Some rules that had no effect now apply, such as those with `:global(<selector>)` only inside other brackets: `&:not(:global(.dark)) {}` printed nothing, now `.component:not(.dark)`.
+  - Some rules reach other elements. Below `:global(.a)` or `&:global(.on)`, `&` is that selector: `:global(.a) { top: 0; & :global(.b) {} }` gave `.a .component`, now `.a .b`, also outside the component. `&:global(.on) { & :global(.dark) {} }` gave `.on`, now `.on.component .dark`: a `.dark` element inside the component. For the component inside `.dark`, write `:global(.dark) &` in that block.
+  - Some invalid selectors used to pass, because the invalid part was dropped. Lightning CSS refuses them now, and Vite 8 minifies CSS with it by default, so its production build fails: `:global(.tab::before) { .icon {} }` gave `.tab::before`, now `.tab::before .icon`. A valid key with `:global(` below `> &` fails the same way, because stylis prints it with a leading combinator.
+
+  Text before the first `:global(…)` outside other brackets, in a selector and those around it, is still dropped, unless it ends with `&`: `&:hover :global(.tooltip) {}` gives `.tooltip` for the whole page; `&:hover .tooltip {}` keeps the condition.
+
+  The version of `@wyw-in-js/transform` counts, not that of a bundler adapter such as `@wyw-in-js/vite`.
+
+- 07d8e42: Read a `.js` file as JSX when the plain JavaScript grammar rejects it with an error that does not name JSX, such as `Unexpected token` for JSX returned by a `list.map()` callback inside `{}`. The build failed on such a file.
+- f5304ac: Build a JavaScript module that exports a name itself and also has an `export *` from a barrel that brings the same name. The own export hides the other one, as the language specifies. The build could fail with `Duplicated export`. The same error is gone for two `export *` whose barrels bring the same name.
+- 4743e27: Fix a case of stale CSS in watch mode after an edit of a file that is imported through a shared module, such as a barrel. When a file that uses other exports of the shared module was rebuilt first, files that use the edited value could keep the CSS of its previous version.
+- Updated dependencies
+  - @wyw-in-js/processor-utils@2.9.0
+  - @wyw-in-js/shared@2.9.0
+
 ## 2.8.1
 
 ### Patch Changes

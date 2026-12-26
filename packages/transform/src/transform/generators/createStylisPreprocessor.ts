@@ -15,6 +15,8 @@ import {
 import type { Middleware, Element } from 'stylis';
 
 import type { Options } from '../../types';
+import { plainSelector, resolveSelector, splitKey } from './globalSelectors';
+import type { ResolvedSelector } from './globalSelectors';
 
 const POSIX_SEP = path.posix.sep;
 
@@ -38,14 +40,9 @@ export function transformUrl(
   return relative.split(platformPath.sep).join(POSIX_SEP);
 }
 
-interface IGlobalSelectorModifiers {
-  includeBaseSelector: boolean;
-  includeSpaceDelimiter: boolean;
-}
-
 const DEFINED_KEYFRAMES = Symbol('definedKeyframes');
 const ORIGINAL_KEYFRAME_NAME = Symbol('originalKeyframeName');
-const ORIGINAL_VALUE_KEY = Symbol('originalValue');
+const RESOLVED_RULE = Symbol('resolvedRule');
 const IS_GLOBAL_KEYFRAMES = Symbol('isGlobalKeyframes');
 const vendorPrefixes = ['webkit', 'moz', 'ms', 'o', ''].map((prefix) =>
   prefix ? `-${prefix}-` : ''
@@ -61,20 +58,15 @@ const animationProps = new Set([
 
 // RegExps shared by every rule. The global ones are only used through
 // String#replace(All), which resets `lastIndex` before and after matching.
-const GLOBAL_SELECTOR_REGEXP = /(&\f( )?)?:global\(/;
 const RELATIVE_URL_REGEXP = /\b(url\((["']?))(\.[^)]+?)(\2\))/g;
 const KEYFRAMES_AT_RULE_REGEXP = new RegExp(
   `^(@(?:${getPrefixedProp('keyframes').join('|')}))\\s*`
 );
 const LEADING_WHITESPACE_REGEXP = /^\s*/;
 const ANIMATION_NAME_REGEXP = /:global\(([\w_-]+)\)|([\w_-]+)/;
+// A key that adds nothing to an empty selector
+const NO_TEXT_KEY_REGEXP = /^[&\s]*$/;
 const NON_SUFFIX_CHARS_REGEXP = /[^a-zA-Z0-9_-]/g;
-
-const getOriginalElementValue = (
-  element: (Element & { [ORIGINAL_VALUE_KEY]?: string }) | null
-) => {
-  return element ? element[ORIGINAL_VALUE_KEY] ?? element.value : '';
-};
 
 // Elements link to their `parent` and `root`, so a plain JSON.stringify of a
 // child list is cyclic. The description skips those links and marks repeats.
@@ -166,112 +158,114 @@ const isRuleset = (element: Element): element is Ruleset => {
   return element.type === RULESET && propsAreStrings(element.props);
 };
 
-function nonMediaParent(element: Element): Element | null {
+interface ResolvedRule {
+  /** The selectors that Stylis made, which it also gives to nested rules. */
+  props: string[];
+  /** For each of `props`; null when none of them has `:global(`. */
+  selectors: ResolvedSelector[][] | null;
+}
+
+const getResolvedRule = (
+  element: (Element & { [RESOLVED_RULE]?: ResolvedRule }) | null | undefined
+) => element?.[RESOLVED_RULE] ?? null;
+
+/**
+ * The rule that Stylis nests `element` in. At-rules between the two change
+ * nothing, except those that start a new context, such as `@keyframes`: Stylis
+ * does not begin them with a copy of the rule around.
+ */
+function getEnclosingRule(element: Ruleset): ResolvedRule | null {
   let { parent } = element;
-
-  while (parent) {
-    if (parent.type !== '@media') {
-      return parent;
-    }
-
+  while (parent && parent.type !== RULESET) {
     parent = parent.parent;
   }
 
-  return null;
+  const rule = getResolvedRule(parent);
+  if (!element.parent || element.parent === parent) {
+    return rule;
+  }
+
+  const [first] = element.parent.children;
+  const props =
+    first === element
+      ? element.props
+      : getResolvedRule(first as Element)?.props;
+  return props === rule?.props ? rule : null;
+}
+
+function resolveRule(element: Ruleset): ResolvedRule {
+  const { props } = element;
+
+  // Avoids parsing every selector
+  if (!props.some((selector) => selector.includes(':global('))) {
+    return { props, selectors: null };
+  }
+
+  const enclosing = getEnclosingRule(element);
+  if (enclosing?.props === props) {
+    // The copy of a rule that Stylis puts into an at-rule nested in it
+    return enclosing;
+  }
+
+  const enclosingProps = enclosing?.props ?? [''];
+  const items = splitKey(element.value);
+  // Stylis leaves out an empty item, but only at the start of the list
+  if (element.value.startsWith(',')) items.shift();
+
+  const selectors: ResolvedSelector[][] = [];
+  for (const item of items) {
+    enclosingProps.forEach((enclosingProp, index) => {
+      const stylisSelector: string | undefined = props[selectors.length];
+      const isEmpty = enclosingProp === '' && NO_TEXT_KEY_REGEXP.test(item);
+      if (isEmpty || stylisSelector === undefined) {
+        // Stylis leaves out empty selectors
+        return;
+      }
+
+      const parents = enclosing?.selectors?.[index] ?? [
+        plainSelector(enclosingProp),
+      ];
+      if (parents.length > 0 && !stylisSelector.includes(':global(')) {
+        selectors.push([plainSelector(stylisSelector)]);
+        return;
+      }
+
+      selectors.push(
+        parents.flatMap((parent) => resolveSelector(item, parent))
+      );
+    });
+  }
+
+  // Stylis takes a `)` in a comment for the end of the brackets, so it can cut
+  // more parts out of the key than there are; they name nothing
+  while (selectors.length < props.length) {
+    selectors.push([]);
+  }
+
+  return { props, selectors };
 }
 
 /**
  * Stylis plugin that mimics :global() selector behavior from Stylis v3.
  */
 export const stylisGlobalPlugin: Middleware = (element) => {
-  function getGlobalSelectorModifiers(el: Element): IGlobalSelectorModifiers {
-    const parent = nonMediaParent(el);
-
-    const value = getOriginalElementValue(el);
-    const parentValue = getOriginalElementValue(parent);
-
-    if (
-      (parent?.children.length === 0 && parentValue.includes(':global(')) ||
-      (parent && !value.includes(':global('))
-    ) {
-      return getGlobalSelectorModifiers(parent);
-    }
-
-    const match = value.match(GLOBAL_SELECTOR_REGEXP);
-
-    if (match === null) {
-      throw new Error(
-        `Failed to match :global() selector in "${value}". Please report a bug if it happens.`
-      );
-    }
-
-    const [, baseSelector, spaceDelimiter] = match;
-
-    return {
-      includeBaseSelector: !!baseSelector,
-      includeSpaceDelimiter: !!spaceDelimiter,
-    };
-  }
-
-  if (!isRuleset(element)) {
+  // The prefixer copies rules whose selectors are resolved already
+  if (!isRuleset(element) || getResolvedRule(element)) {
     return;
   }
 
-  Object.assign(element, {
-    props: element.props.map((cssSelector) => {
-      // The value can be changed by other middlewares, but we need an original one with `&`
-      Object.assign(element, { [ORIGINAL_VALUE_KEY]: element.value });
+  const rule = resolveRule(element);
+  Object.assign(element, { [RESOLVED_RULE]: rule });
 
-      // Avoids calling tokenize() on every string
-      if (!cssSelector.includes(':global(')) {
-        return cssSelector;
-      }
+  if (rule.selectors) {
+    const props = rule.selectors
+      .flat()
+      .map(({ text }) => text)
+      .filter((text) => text !== null);
 
-      if (element.children.length === 0) {
-        return cssSelector;
-      }
-
-      const { includeBaseSelector, includeSpaceDelimiter } =
-        getGlobalSelectorModifiers(element);
-
-      const tokens = tokenize(cssSelector);
-      let selector = '';
-
-      for (let i = 0, len = tokens.length; i < len; i++) {
-        const token = tokens[i];
-
-        //
-        // Match for ":global("
-        if (token === ':' && tokens[i + 1] === 'global') {
-          //
-          // Match for ":global()"
-          if (tokens[i + 2] === '()') {
-            selector = [
-              ...tokens.slice(i + 4),
-              includeSpaceDelimiter ? ' ' : '',
-              ...(includeBaseSelector ? tokens.slice(0, i - 1) : []),
-              includeSpaceDelimiter ? '' : ' ',
-            ].join('');
-
-            break;
-          }
-
-          //
-          // Match for ":global(selector)"
-          selector = [
-            tokens[i + 2].slice(1, -1),
-            includeSpaceDelimiter ? ' ' : '',
-            ...(includeBaseSelector ? tokens.slice(0, i - 1) : []),
-            includeSpaceDelimiter ? '' : ' ',
-          ].join('');
-
-          break;
-        }
-      }
-
-      return selector;
-    }),
-  });
+    // Stylis prints no rule when no selector is left
+    Object.assign(element, { props });
+  }
 };
 
 /**
