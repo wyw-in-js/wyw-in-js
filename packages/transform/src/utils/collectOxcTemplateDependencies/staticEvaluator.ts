@@ -28,6 +28,7 @@ import {
   isVarUnassignedAtRead,
   mutationDirectlyTargetsBinding,
   readsAsFallbackUndefined,
+  recordNodeEnvFallback,
 } from './staticEvaluationSafety';
 import {
   cloneStaticValue,
@@ -39,6 +40,7 @@ import {
 import {
   asOperandFailure,
   isFallbackUndefinedRead,
+  isNodeEnvRead,
   isStaticNonValue,
   opaqueRuntime,
   OpaqueReason,
@@ -212,10 +214,17 @@ export const evaluateStatic = (
         return typeof arg;
       }
 
-      return argIsUnboundBareIdentifier ||
-        readsAsFallbackUndefined(argument, arg, ctx, env)
-        ? 'undefined'
-        : asOperandFailure(arg);
+      if (
+        !argIsUnboundBareIdentifier &&
+        !readsAsFallbackUndefined(argument, arg, ctx, env)
+      ) {
+        return asOperandFailure(arg);
+      }
+
+      if (isNodeEnvRead(arg)) {
+        recordNodeEnvFallback(expression, ctx, 'undefined', () => 'string');
+      }
+      return 'undefined';
     }
 
     const arg = evaluateStatic(
@@ -259,20 +268,24 @@ export const evaluateStatic = (
       return asOperandFailure(leftResult);
     }
     const left = isStaticNonValue(leftResult) ? undefined : leftResult;
-
+    let result: StaticResult;
     if (expression.operator === '||') {
-      return left || evaluateStatic(expression.right, ctx, env, stack);
+      result = left || evaluateStatic(expression.right, ctx, env, stack);
+    } else if (expression.operator === '??') {
+      result = left ?? evaluateStatic(expression.right, ctx, env, stack);
+    } else if (expression.operator === '&&') {
+      result = left && evaluateStatic(expression.right, ctx, env, stack);
+    } else {
+      return unknownOutcome(UnknownReason.UnsupportedSyntax);
     }
 
-    if (expression.operator === '??') {
-      return left ?? evaluateStatic(expression.right, ctx, env, stack);
+    if (isNodeEnvRead(leftResult)) {
+      // `undefined && x` never gives what a string on the left gives.
+      recordNodeEnvFallback(expression, ctx, result, (nodeEnv) =>
+        expression.operator === '||' ? nodeEnv || result : nodeEnv
+      );
     }
-
-    if (expression.operator === '&&') {
-      return left && evaluateStatic(expression.right, ctx, env, stack);
-    }
-
-    return unknownOutcome(UnknownReason.UnsupportedSyntax);
+    return result;
   }
 
   if (expression.type === 'ConditionalExpression') {
@@ -825,15 +838,6 @@ export const evaluateStatic = (
   }
 
   if (expression.type === 'MemberExpression') {
-    if (isProcessEnvValueAccess(expression, ctx, env)) {
-      // Treat process.env.X as undefined at build time (see
-      // readsAsFallbackUndefined). Reading from real process.env would
-      // couple the bundle to whatever happens to be set on the build machine;
-      // falling back to the ?? / || branch (or a runtime read) is more
-      // predictable.
-      return unknownOutcome(UnknownReason.BuildTimeEnvironment);
-    }
-
     const key = evaluateStaticPropertyKey(
       expression.property,
       expression.computed,
@@ -842,6 +846,20 @@ export const evaluateStatic = (
       stack,
       evaluateStatic
     );
+    if (isProcessEnvValueAccess(expression, ctx, env)) {
+      // Treat process.env.X as undefined at build time (see
+      // readsAsFallbackUndefined). Reading from real process.env would
+      // couple the bundle to whatever happens to be set on the build machine;
+      // falling back to the ?? / || branch (or a runtime read) is more
+      // predictable.
+      // NODE_ENV is told apart for a warning: 3.0 gives it the real value.
+      return unknownOutcome(
+        key === 'NODE_ENV' && process.env.NODE_ENV !== undefined
+          ? UnknownReason.BuildTimeNodeEnv
+          : UnknownReason.BuildTimeEnvironment
+      );
+    }
+
     if (key === null) {
       return unknownOutcome(UnknownReason.UnsupportedOperand);
     }

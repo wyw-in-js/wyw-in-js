@@ -105,6 +105,10 @@ export type OxcStaticValueCandidate = {
   inlineConstants?: Record<string, unknown>;
   mutationGuards?: StaticLocalExpression[];
   name: string;
+  /** Those of the local objects that are values in the source. */
+  nodeEnvFallbacks?: OxcNodeEnvFallback[];
+  /** The start of the interpolation, when its value depends on `NODE_ENV`. */
+  nodeEnvPlace?: OxcNodeEnvFallback['place'];
   source: string;
 };
 
@@ -134,10 +138,23 @@ export type OxcStaticVarReadFallback = {
   source: string;
 };
 
+/**
+ * An expression that counts `process.env.NODE_ENV` as not set, while the value
+ * it has in this build gives another result.
+ */
+export type OxcNodeEnvFallback = {
+  filename: string;
+  /** The column is zero-based. Not known for some reads in generated code. */
+  place?: { column: number; line: number };
+  source: string;
+};
+
 export type TemplateExtractionResult = {
   code: string;
   dependencyNames: string[];
   expressionValues: Omit<ExpressionValue, 'buildCodeFrameError'>[];
+  /** Those that a value in `staticValues` or in `code` was computed with. */
+  nodeEnvFallbacks?: OxcNodeEnvFallback[];
   pureCallHints: OxcPureCallHint[];
   replacements: OxcEdit[];
   staticValueCandidates: OxcStaticValueCandidate[];
@@ -151,7 +168,10 @@ export type ExtractedExpression = {
   expressionCode: string;
   hasInlinableLocalReference?: boolean;
   importedFrom: string[];
+  inlinedNodeEnvFallbacks?: OxcNodeEnvFallback[];
   kind: ValueType.FUNCTION | ValueType.LAZY;
+  nodeEnvFallbacks?: OxcNodeEnvFallback[];
+  pastedNodeEnvFallbacks?: OxcNodeEnvFallback[];
   pureCallHints?: Array<
     Omit<OxcPureCallHint, 'expressionName' | 'expressionSource'>
   >;
@@ -224,6 +244,8 @@ export type ExtractionContext = {
   hoistedDeclarations: Map<string, string>;
   hoistedDeclarationsByInsertionPoint: Map<number, string[]>;
   loc: LocationLookup;
+  /** Collects them when set, see `recordNodeEnvFallback`. */
+  nodeEnvFallbacks?: Set<OxcNodeEnvFallback>;
   processorManagedExpressionSpans: Set<string>;
   program: Program;
   pureAnnotatedInvocationSpans: Set<string>;

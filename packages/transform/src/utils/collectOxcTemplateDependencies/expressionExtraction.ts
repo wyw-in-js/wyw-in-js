@@ -66,6 +66,7 @@ import type {
   ExtractedExpression,
   ExpressionSpan,
   ExtractionContext,
+  OxcNodeEnvFallback,
   OxcPureCallHint,
   OxcStaticImportReference,
   StaticBindings,
@@ -357,24 +358,34 @@ const evaluateExtractedExpression = (
   expression: Expression,
   ctx: ExtractionContext,
   strategy: EvalStrategy
-): { fromSourcePosition: boolean; outcome: StaticOutcome } => {
+): {
+  fromSourcePosition: boolean;
+  nodeEnvFallbacks: Set<OxcNodeEnvFallback>;
+  outcome: StaticOutcome;
+} => {
   const varReadRule = createVarReadRule();
-  const outcome = evaluateStaticOutcome(expression, { ...ctx, varReadRule });
+  const nodeEnvFallbacks = new Set<OxcNodeEnvFallback>();
+  const outcome = evaluateStaticOutcome(expression, {
+    ...ctx,
+    nodeEnvFallbacks,
+    varReadRule,
+  });
   if (
     outcome.kind === 'known' ||
     strategy !== 'static' ||
     !varReadRule.decidedByExecutionPoint
   ) {
-    return { fromSourcePosition: false, outcome };
+    return { fromSourcePosition: false, nodeEnvFallbacks, outcome };
   }
 
   const earlier = evaluateStaticOutcome(expression, {
     ...ctx,
+    nodeEnvFallbacks,
     varReadRule: createVarReadRule(true),
   });
   return earlier.kind === 'known'
-    ? { fromSourcePosition: true, outcome: earlier }
-    : { fromSourcePosition: false, outcome };
+    ? { fromSourcePosition: true, nodeEnvFallbacks, outcome: earlier }
+    : { fromSourcePosition: false, nodeEnvFallbacks, outcome };
 };
 
 const extractExpression = (
@@ -459,14 +470,13 @@ const extractExpression = (
   let preserveRuntimeIdentity = false;
   let preservedStaticValue: unknown;
   let staticValueFromSourcePosition = false;
+  let nodeEnvFallbacks: OxcNodeEnvFallback[] = [];
 
   if (evaluate && !expressionHasNestedCallTimeUncertainty(expression, ctx)) {
-    const { fromSourcePosition, outcome } = evaluateExtractedExpression(
-      expression,
-      ctx,
-      strategy
-    );
+    const { fromSourcePosition, outcome, ...evaluation } =
+      evaluateExtractedExpression(expression, ctx, strategy);
     staticValueFromSourcePosition = fromSourcePosition;
+    nodeEnvFallbacks = [...evaluation.nodeEnvFallbacks];
     const evaluated = outcome.kind === 'known' ? outcome.value : undefined;
     const literal = outcome.kind === 'known' ? literalCode(evaluated) : null;
     preserveRuntimeIdentity =
@@ -480,6 +490,7 @@ const extractExpression = (
         expressionCode: literal,
         importedFrom: [],
         kind: isFunction ? ValueType.FUNCTION : ValueType.LAZY,
+        nodeEnvFallbacks,
         staticImports: [],
         staticMutationGuards: [],
         staticValue: isStaticSerializableValue(evaluated)
@@ -490,6 +501,11 @@ const extractExpression = (
     }
   }
 
+  // A constant object gets into the code of the expression as a value, so the
+  // reads behind it are not in that code. `inlined` are those that get only
+  // into the candidate, through another local variable.
+  const pastedNodeEnvFallbacks = new Set<OxcNodeEnvFallback>();
+  const inlinedNodeEnvFallbacks = new Set<OxcNodeEnvFallback>();
   const identifierReplacements = new Map<number, string>();
   const importedFrom: string[] = [];
   const namespaceStatic = collectStaticNamespaceMemberReferences(
@@ -659,11 +675,18 @@ const extractExpression = (
       return;
     }
 
+    const objectNodeEnvFallbacks = new Set<OxcNodeEnvFallback>();
     const replacement =
       binding.declarationKind === 'const'
-        ? getConstantReplacement(binding, ctx)
+        ? getConstantReplacement(binding, {
+            ...ctx,
+            nodeEnvFallbacks: objectNodeEnvFallbacks,
+          })
         : null;
     if (evaluate && replacement) {
+      objectNodeEnvFallbacks.forEach((item) =>
+        pastedNodeEnvFallbacks.add(item)
+      );
       identifierReplacements.set(start, replacement);
       return;
     }
@@ -693,7 +716,7 @@ const extractExpression = (
         ? collectStaticBindingExpression(
             binding,
             start,
-            ctx,
+            { ...ctx, nodeEnvFallbacks: inlinedNodeEnvFallbacks },
             [],
             guardedHazards
           )
@@ -811,7 +834,10 @@ const extractExpression = (
           )
         : source,
     importedFrom,
+    inlinedNodeEnvFallbacks: [...inlinedNodeEnvFallbacks],
     kind: isFunction ? ValueType.FUNCTION : ValueType.LAZY,
+    nodeEnvFallbacks,
+    pastedNodeEnvFallbacks: [...pastedNodeEnvFallbacks],
     pureCallHints: [...pureCallHints.values()],
     staticExpressionCode,
     hasInlinableLocalReference:

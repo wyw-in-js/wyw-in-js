@@ -487,7 +487,9 @@ export function* resolveProcessorStaticExport(
           filename,
           preparedTarget.evaluationSpan,
           env,
-          getStaticBindings(action)
+          getStaticBindings(action),
+          undefined,
+          memo.nodeEnvFallbacks
         )
       : evaluateOxcStaticExpressionAt(
           preevalCode,
@@ -497,7 +499,9 @@ export function* resolveProcessorStaticExport(
             start: preparedTarget.expression.start,
           },
           env,
-          getStaticBindings(action)
+          getStaticBindings(action),
+          undefined,
+          memo.nodeEnvFallbacks
         );
   if (!isOxcStaticSerializableValue(value)) {
     debugStaticResolve(action, {

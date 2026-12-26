@@ -76,6 +76,26 @@ module.exports = {
   interpolations. If a style has to depend on the build environment, read the variable in the config file and pass the
   value explicitly, for example with [`staticBindings`](#staticbindings) for the module that exports it.
 
+  **`NODE_ENV` in 2.x and 3.0.** These rules cover `process.env.NODE_ENV` too. In a production build `hybrid` and
+  `static` compute `process.env.NODE_ENV === 'production'` as `false`, also in the files that a style imports, unless
+  the bundler has already put the value into the code. 3.0 will use the value that the process of the build has, as
+  `execute` does today, so the CSS of such a style can change. 2.x prints a warning for each place where that value
+  gives another result. A file that the bundler takes from its cache gives no warning. To see every place, build without
+  the cache: in Next.js, delete `.next` first.
+
+  To use that value in 2.x with `hybrid`, write a comparison with `String(process.env.NODE_ENV)`, for example
+  `String(process.env.NODE_ENV) === 'production'`. `static` does not accept this in 2.x: pass the value with
+  [`staticBindings`](#staticbindings), or use `execute`.
+
+  With the real value `${process.env.NODE_ENV !== 'production' && '…'}` gives `false` in a production build, and `false`
+  in a style stops the build. Write `? '…' : ''` instead of `&& '…'`.
+
+  Without the evaluator, `hybrid` and `static` take `typeof process !== 'undefined' && …` as `false`, in 3.0 too. The
+  style then gets the same value as without `NODE_ENV`, and there is no warning.
+
+  A Rollup plugin such as `@rollup/plugin-replace` can put a value into an imported file. 2.x does not see that value,
+  and the warning does not take it into account. 3.0 will use it.
+
   `eval.runtime` selects the runtime used by the build-time evaluator. The current runtime is `nodejs`.
 
   `eval.errors` controls evaluator fallback errors:

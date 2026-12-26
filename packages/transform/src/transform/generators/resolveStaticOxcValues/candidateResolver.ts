@@ -6,6 +6,7 @@ import {
   evaluateOxcStaticExpression,
   isOxcStaticSerializableValue,
   lookupStaticBinding,
+  type OxcNodeEnvFallback,
   type OxcStaticImportReference,
   type OxcStaticValueCandidate,
 } from '../../../utils/collectOxcTemplateDependencies';
@@ -122,7 +123,7 @@ export function* resolveCandidateValue(
   action: ITransformAction,
   candidate: OxcStaticValueCandidate,
   filename: string,
-  memo: StaticExportMemo,
+  resolutionMemo: StaticExportMemo,
   rejections?: Map<string, StaticRejectionDetail>
 ): SyncScenarioFor<StaticExportResult | null> {
   const reject = (
@@ -132,6 +133,8 @@ export function* resolveCandidateValue(
     rejections?.set(candidate.name, { pureCallHintSpan, reason });
     return null;
   };
+  const nodeEnvFallbacks = new Set(candidate.nodeEnvFallbacks);
+  const memo = { ...resolutionMemo, nodeEnvFallbacks };
   const env = new Map<string, unknown>();
   const dependencies = new Set<string>();
   const sideEffectDependencies = new Set<string>();
@@ -269,12 +272,22 @@ export function* resolveCandidateValue(
     );
   }
 
+  const ownNodeEnvFallbacks = new Set<OxcNodeEnvFallback>();
   const value = evaluateOxcStaticExpression(
     candidate.source,
     filename,
     env,
-    getStaticBindings(action)
+    getStaticBindings(action),
+    ownNodeEnvFallbacks
   );
+  const { nodeEnvPlace } = candidate;
+  if (nodeEnvPlace) {
+    // The expression is evaluated apart from its file.
+    ownNodeEnvFallbacks.forEach(({ source }) =>
+      nodeEnvFallbacks.add({ filename, place: nodeEnvPlace, source })
+    );
+  }
+
   // Function-valued candidates are runtime callbacks (e.g. styled-
   // component dynamic prop interpolations like `${props => ...}`). The
   // value isn't serializable, but the candidate IS resolved — the
@@ -328,6 +341,7 @@ export function* resolveCandidateValue(
 
   return {
     dependencies: [...dependencies],
+    nodeEnvFallbacks,
     sideEffectDependencies: [...sideEffectDependencies],
     sideEffectImportLocals: [...sideEffectImportLocals],
     value,

@@ -2,6 +2,7 @@
 
 import type {
   AssignmentExpression,
+  BinaryExpression,
   Expression,
   Node,
   UpdateExpression,
@@ -22,9 +23,11 @@ import {
   hasArrayIterationMutationBefore,
   hasRelevantIntrinsicMutationBefore,
   readsAsFallbackUndefined,
+  recordNodeEnvFallback,
 } from './staticEvaluationSafety';
 import {
   asOperandFailure,
+  isNodeEnvRead,
   isStaticNonValue,
   unknownOutcome,
   UnknownReason,
@@ -782,6 +785,92 @@ export const evaluateNumberConversion = (value: unknown): StaticResult => {
   }
 };
 
+const applyBinaryOperator = (
+  operator: BinaryExpression['operator'],
+  left: unknown,
+  right: unknown
+): StaticResult => {
+  const comparesDistinctReferences =
+    left !== right &&
+    left !== null &&
+    right !== null &&
+    (typeof left === 'object' || typeof left === 'function') &&
+    (typeof right === 'object' || typeof right === 'function');
+  if (
+    comparesDistinctReferences &&
+    (operator === '===' ||
+      operator === '!==' ||
+      operator === '==' ||
+      operator === '!=')
+  ) {
+    // Static export loading and local snapshot reconstruction can clone an
+    // object graph. A false identity result is therefore not proof that the
+    // runtime references are distinct.
+    return unknownOutcome(UnknownReason.UnsupportedOperand);
+  }
+
+  switch (operator) {
+    case '===':
+      return left === right;
+    case '!==':
+      return left !== right;
+    case '==':
+      if (!isCoercionFreePrimitive(left) || !isCoercionFreePrimitive(right)) {
+        return unknownOutcome(UnknownReason.UnsupportedOperand);
+      }
+      // eslint-disable-next-line eqeqeq
+      return left == right;
+    case '!=':
+      if (!isCoercionFreePrimitive(left) || !isCoercionFreePrimitive(right)) {
+        return unknownOutcome(UnknownReason.UnsupportedOperand);
+      }
+      // eslint-disable-next-line eqeqeq
+      return left != right;
+    default:
+      break;
+  }
+
+  if (operator === '+') {
+    if (typeof left === 'number' && typeof right === 'number') {
+      return left + right;
+    }
+
+    if (
+      (typeof left === 'string' || typeof left === 'number') &&
+      (typeof right === 'string' || typeof right === 'number')
+    ) {
+      return `${left}${right}`;
+    }
+  }
+
+  if (typeof left === 'number' && typeof right === 'number') {
+    switch (operator) {
+      case '<':
+        return left < right;
+      case '<=':
+        return left <= right;
+      case '>':
+        return left > right;
+      case '>=':
+        return left >= right;
+      case '-':
+        return left - right;
+      case '*':
+        return left * right;
+      case '/':
+        return left / right;
+      case '%':
+        return left % right;
+      case '**':
+        return left ** right;
+      default:
+        break;
+    }
+  }
+
+  return unknownOutcome(UnknownReason.UnsupportedOperand);
+};
+
 export const evaluateBinary = (
   expression: Expression,
   ctx: ExtractionContext,
@@ -820,84 +909,16 @@ export const evaluateBinary = (
 
   const left = isStaticNonValue(leftResult) ? undefined : leftResult;
   const right = isStaticNonValue(rightResult) ? undefined : rightResult;
-
-  const comparesDistinctReferences =
-    left !== right &&
-    left !== null &&
-    right !== null &&
-    (typeof left === 'object' || typeof left === 'function') &&
-    (typeof right === 'object' || typeof right === 'function');
-  if (
-    comparesDistinctReferences &&
-    (expression.operator === '===' ||
-      expression.operator === '!==' ||
-      expression.operator === '==' ||
-      expression.operator === '!=')
-  ) {
-    // Static export loading and local snapshot reconstruction can clone an
-    // object graph. A false identity result is therefore not proof that the
-    // runtime references are distinct.
-    return unknownOutcome(UnknownReason.UnsupportedOperand);
+  const result = applyBinaryOperator(expression.operator, left, right);
+  if (isNodeEnvRead(leftResult) || isNodeEnvRead(rightResult)) {
+    recordNodeEnvFallback(expression, ctx, result, (nodeEnv) =>
+      applyBinaryOperator(
+        expression.operator,
+        isNodeEnvRead(leftResult) ? nodeEnv : left,
+        isNodeEnvRead(rightResult) ? nodeEnv : right
+      )
+    );
   }
 
-  switch (expression.operator) {
-    case '===':
-      return left === right;
-    case '!==':
-      return left !== right;
-    case '==':
-      if (!isCoercionFreePrimitive(left) || !isCoercionFreePrimitive(right)) {
-        return unknownOutcome(UnknownReason.UnsupportedOperand);
-      }
-      // eslint-disable-next-line eqeqeq
-      return left == right;
-    case '!=':
-      if (!isCoercionFreePrimitive(left) || !isCoercionFreePrimitive(right)) {
-        return unknownOutcome(UnknownReason.UnsupportedOperand);
-      }
-      // eslint-disable-next-line eqeqeq
-      return left != right;
-    default:
-      break;
-  }
-
-  if (expression.operator === '+') {
-    if (typeof left === 'number' && typeof right === 'number') {
-      return left + right;
-    }
-
-    if (
-      (typeof left === 'string' || typeof left === 'number') &&
-      (typeof right === 'string' || typeof right === 'number')
-    ) {
-      return `${left}${right}`;
-    }
-  }
-
-  if (typeof left === 'number' && typeof right === 'number') {
-    switch (expression.operator) {
-      case '<':
-        return left < right;
-      case '<=':
-        return left <= right;
-      case '>':
-        return left > right;
-      case '>=':
-        return left >= right;
-      case '-':
-        return left - right;
-      case '*':
-        return left * right;
-      case '/':
-        return left / right;
-      case '%':
-        return left % right;
-      case '**':
-        return left ** right;
-      default:
-        break;
-    }
-  }
-
-  return unknownOutcome(UnknownReason.UnsupportedOperand);
+  return result;
 };

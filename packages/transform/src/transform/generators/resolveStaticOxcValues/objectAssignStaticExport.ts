@@ -147,7 +147,9 @@ export function* resolveObjectAssignStaticExport(
       start: expression.start,
     },
     env,
-    getStaticBindings(action)
+    getStaticBindings(action),
+    undefined,
+    memo.nodeEnvFallbacks
   );
   if (!isStaticWYWMetaValue(value)) {
     return null;

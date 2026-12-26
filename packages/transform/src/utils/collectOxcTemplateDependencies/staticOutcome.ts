@@ -12,6 +12,11 @@ export enum UnknownReason {
   FunctionParameter = 'function-parameter',
   /** An import without a static value; it needs cross-file resolution. */
   ImportedBinding = 'imported-binding',
+  /**
+   * A `process.env.NODE_ENV` read when the build sets it. Fallback positions
+   * read it as `undefined`, like any other variable.
+   */
+  BuildTimeNodeEnv = 'build-time-node-env',
   /** The property is not an own data property and may come from a prototype. */
   MissingProperty = 'missing-property',
   /** The binding or one of its sources changes before the read. */
@@ -145,6 +150,10 @@ export const asOperandFailure = (
     ? nonValue
     : unknownOutcome(UnknownReason.OpaqueOperand);
 
+/** Whether the result is a `process.env.NODE_ENV` read that has a value. */
+export const isNodeEnvRead = (result: StaticResult): boolean =>
+  result === unknownOutcomes[UnknownReason.BuildTimeNodeEnv];
+
 /**
  * Whether the result is an unknown that the legacy fallback rules read as
  * `undefined` in some positions: a build-time `process.env` read or a `var`
@@ -153,6 +162,7 @@ export const asOperandFailure = (
  */
 export const isFallbackUndefinedRead = (result: StaticResult): boolean =>
   result === unknownOutcomes[UnknownReason.BuildTimeEnvironment] ||
+  isNodeEnvRead(result) ||
   result === unknownOutcomes[UnknownReason.ReadBeforeDeclaration];
 
 export const toStaticOutcome = (result: StaticResult): StaticOutcome => {
