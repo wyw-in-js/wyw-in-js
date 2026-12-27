@@ -1,11 +1,13 @@
 import type { Program } from 'oxc-parser';
 
 import { applyOxcEdits, mergeOxcRemovals } from '../oxc/fileEdits';
+import { getOxcParserLanguage } from '../oxcParserLanguage';
 import {
   collectRemovableNamesFromStatements,
   collectTopLevelBindingsFromStatements,
   collectTopLevelStatementInfos,
 } from './cleanupBindings';
+import { collectImportSources, restoreLostImports } from './cleanupLostImports';
 import {
   collectEmptyTopLevelBlockRemovals,
   collectScopedBindingInfos,
@@ -28,6 +30,8 @@ export const removeUnusedAfterReplacement = (
 ): string => {
   let current = code;
   let program: Program | null = null;
+  let sideEffectSources: Set<string> | null = null;
+  const isTypeScript = ['ts', 'tsx'].includes(getOxcParserLanguage(filename));
   const cumulativeRemovableNames = new Set(initialRemovableNames);
   const pipelineCleanup = currentPipelineObserver().beginCleanup(filename);
 
@@ -38,6 +42,11 @@ export const removeUnusedAfterReplacement = (
       if (program === null) {
         program = parseOxc(current, filename);
       }
+      sideEffectSources ??= collectImportSources(
+        current,
+        program,
+        preserveSideEffectImportLocals
+      );
       const statements = collectTopLevelStatementInfos(program);
       const removableNames = collectRemovableNamesFromStatements(
         statements,
@@ -69,7 +78,7 @@ export const removeUnusedAfterReplacement = (
           program,
           referencedNames
         );
-      const importRemovals = collectUnusedImportRemovals(
+      const unusedImportRemovals = collectUnusedImportRemovals(
         current,
         program,
         referencedNames,
@@ -77,6 +86,17 @@ export const removeUnusedAfterReplacement = (
         preserveSideEffectImportLocals,
         preserveSideEffectImportOrderLocals
       );
+      // Of the insertions at one place the first in the list comes last.
+      const importRemovals = [
+        ...restoreLostImports(
+          current,
+          program,
+          sideEffectSources,
+          unusedImportRemovals,
+          isTypeScript
+        ),
+        ...unusedImportRemovals,
+      ];
       const expressionRemovals = collectTopLevelExpressionStatementRemovals(
         current,
         statements,
