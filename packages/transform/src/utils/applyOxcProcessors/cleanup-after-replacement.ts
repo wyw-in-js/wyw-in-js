@@ -17,6 +17,7 @@ import {
   collectUnusedScopedDeclarationRemovals,
   collectUnusedTopLevelDeclarationRemovals,
 } from './cleanupRemovals';
+import { collectAnnotationRemovals } from './cleanupAnnotations';
 import { parseOxc } from './shared';
 import { currentPipelineObserver } from '../../telemetry/observer';
 
@@ -107,13 +108,17 @@ export const removeUnusedAfterReplacement = (
         current,
         program
       );
-      const removals = mergeOxcRemovals([
+      const statementRemovals = [
         ...scopedDeclarationRemovals,
         ...topLevelDeclarationRemovals,
         ...generatedHelperRemovals,
         ...importRemovals,
         ...expressionRemovals,
         ...emptyBlockRemovals,
+      ];
+      const removals = mergeOxcRemovals([
+        ...statementRemovals,
+        ...collectAnnotationRemovals(current, program, statementRemovals),
       ]);
 
       if (removals.length === 0) {

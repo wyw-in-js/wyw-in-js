@@ -502,6 +502,49 @@ async function runPartiallyUsedDestructuringCase() {
   }
 }
 
+// Bundlers drop unused calls that an annotation comment marks. The comment of
+// a removed function or constant must not end up in front of another call.
+async function runAnnotationCommentsCase() {
+  const outDir = path.resolve(PKG_DIR, 'dist-annotation-comments');
+
+  try {
+    await fs.rm(outDir, { recursive: true, force: true });
+    await build({
+      build: {
+        cssMinify: false,
+        lib: {
+          entry: path.resolve(PKG_DIR, 'src/annotation-comments/index.js'),
+          fileName: 'index',
+          formats: ['es'],
+        },
+        outDir,
+      },
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [wyw()],
+      root: PKG_DIR,
+    });
+
+    const modulePath = await findFileMatching(outDir, (filePath) =>
+      /\.(?:mjs|js)$/.test(filePath)
+    );
+    const script = `
+      const mod = await import(process.argv[1]);
+      console.log(mod.started.join());
+    `;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      ['--input-type=module', '-e', script, pathToFileURL(modulePath).href],
+      { cwd: PKG_DIR }
+    );
+    if (stdout.trim() !== 'function,call') {
+      throw new Error(`Expected both calls to run, got: ${stdout.trim()}`);
+    }
+  } finally {
+    await fs.rm(outDir, { recursive: true, force: true });
+  }
+}
+
 // Statements that read new.target take part in evaluation, so values built
 // by constructors that depend on it reach the CSS.
 async function runNewTargetCase() {
@@ -855,6 +898,9 @@ const main = async () => {
 
   console.log(colors.blue('Running case:'), 'partiallyUsedDestructuring');
   await runPartiallyUsedDestructuringCase();
+
+  console.log(colors.blue('Running case:'), 'annotationComments');
+  await runAnnotationCommentsCase();
 
   console.log(colors.blue('Running case:'), 'newTarget');
   await runNewTargetCase();
