@@ -20,7 +20,7 @@ import {
 
 import { collectOxcExportsAndImports } from './collectOxcExportsAndImports';
 import { EventEmitter } from './EventEmitter';
-import { getOxcNodeChildren, walkOxc } from './oxc/ast';
+import { walkOxc } from './oxc/ast';
 import {
   createOxcBindingScope,
   declareOxcBindings,
@@ -44,6 +44,7 @@ import {
   removeOwner,
   type ControlStatement,
 } from './oxcDangerousCodeOwners';
+import { isRefreshSignatureCall, unwrapRefreshed } from './oxcReactRefresh';
 import { evaluateOxcRequireSpecifiers } from './oxcRequireSpecifiers';
 import { parseOxcProgramCached } from './parseOxc';
 
@@ -80,8 +81,6 @@ const ssrCheckFields = new Set([
 
 const forbiddenGlobals = new Set([
   ...ssrCheckFields,
-  '$RefreshReg$',
-  '$RefreshSig$',
   'XMLHttpRequest',
   'clearImmediate',
   'clearInterval',
@@ -123,12 +122,6 @@ const isNode = (value: unknown): value is Node =>
   typeof value === 'object' &&
   'type' in value &&
   typeof (value as { type?: unknown }).type === 'string';
-
-// Reuses the per-node.type visitor-key cache in utils/oxc/ast.ts. This file's
-// getChildren shape historically diverged from the canonical one (a smaller
-// metadata-key skip set), but the produced children list is identical in
-// practice because oxc-parser nodes don't carry the extra metadata fields.
-const getChildren = getOxcNodeChildren;
 
 const parseOxc = (code: string, filename: string): Program => {
   return parseOxcProgramCached(filename, code, 'unambiguous');
@@ -551,33 +544,6 @@ const findPromiseCallbackOwner = (ancestors: Node[]): Node | null => {
   return null;
 };
 
-const containsForbiddenIdentifier = (
-  node: Node,
-  isIgnoredNode: (node: Node) => boolean,
-  cache: WeakMap<Node, boolean>
-): boolean => {
-  const cached = cache.get(node);
-  if (cached !== undefined) {
-    return cached;
-  }
-
-  if (isIgnoredNode(node)) {
-    cache.set(node, false);
-    return false;
-  }
-
-  if (node.type === 'Identifier' && alwaysForbiddenIdentifiers.has(node.name)) {
-    cache.set(node, true);
-    return true;
-  }
-
-  const found = getChildren(node).some((child) =>
-    containsForbiddenIdentifier(child, isIgnoredNode, cache)
-  );
-  cache.set(node, found);
-  return found;
-};
-
 type IdentifierNode = Extract<Node, { type: 'Identifier' }>;
 
 /** A reference inside the initializer of a variable. */
@@ -586,7 +552,6 @@ type InitReference = { binding: OxcBinding | null; name: string };
 /** A variable whose initializer may make it dangerous to evaluate. */
 type DerivedBindingCandidate = {
   binding: OxcBinding;
-  init: Expression;
   references: readonly InitReference[];
 };
 
@@ -729,7 +694,8 @@ const collectPreevalBindings = (
           runtime &&
           !isIgnoredNode(node) &&
           !isPropertyOnlyIdentifier(node, parent) &&
-          !isBindingPosition(node, parent)
+          !isBindingPosition(node, parent) &&
+          !isRefreshSignatureCall(parent)
         ) {
           const boundary = findReferenceBoundary(ancestors, openInits[0].depth);
           openInits.forEach((init) => {
@@ -778,7 +744,6 @@ const collectPreevalBindings = (
     if (binding) {
       candidates.push({
         binding,
-        init: declarator.init,
         references: references.map((reference) => ({
           binding: bindingOf(reference),
           name: reference.name,
@@ -795,14 +760,11 @@ const collectPreevalBindings = (
  * another such variable, keyed by binding identity. The references were
  * resolved once, so the fixed point never walks the program again.
  */
-const collectDerivedForbiddenBindings = (
-  { candidates, windowScopedNames }: PreevalBindings,
-  isIgnoredNode: (node: Node) => boolean
-): Set<OxcBinding> => {
+const collectDerivedForbiddenBindings = ({
+  candidates,
+  windowScopedNames,
+}: PreevalBindings): Set<OxcBinding> => {
   const derived = new Set<OxcBinding>();
-  // Parser-cached nodes can be shared between calls, but ignored spans differ.
-  // Keep these immutable subtree results local to this removal plan.
-  const forbiddenIdentifierCache = new WeakMap<Node, boolean>();
   const isForbiddenReference = ({ binding, name }: InitReference): boolean =>
     alwaysForbiddenIdentifiers.has(name) ||
     (binding === null
@@ -812,16 +774,8 @@ const collectDerivedForbiddenBindings = (
   let found = true;
   while (found) {
     found = false;
-    for (const { binding, init, references } of candidates) {
-      if (
-        !derived.has(binding) &&
-        (containsForbiddenIdentifier(
-          init,
-          isIgnoredNode,
-          forbiddenIdentifierCache
-        ) ||
-          references.some(isForbiddenReference))
-      ) {
+    for (const { binding, references } of candidates) {
+      if (!derived.has(binding) && references.some(isForbiddenReference)) {
         derived.add(binding);
         found = true;
       }
@@ -1263,10 +1217,7 @@ export const collectDangerousCodeReplacementsWithOxc = (
     windowTokenRe.test(code)
   );
   const { bindingOf, windowScopedNames } = bindings;
-  const derivedForbiddenBindings = collectDerivedForbiddenBindings(
-    bindings,
-    isIgnoredNode
-  );
+  const derivedForbiddenBindings = collectDerivedForbiddenBindings(bindings);
   const exportedLocalNames = collectExportedLocalNames(program);
 
   // Bindings come from the walk above, so this walk builds no scopes.
@@ -1298,6 +1249,7 @@ export const collectDangerousCodeReplacementsWithOxc = (
       }
 
       if (node.type === 'CallExpression') {
+        replacements.push(...unwrapRefreshed(node, parent, bindingOf));
         if (isReactRuntimeCall(node, imports)) {
           const replacement = findFunctionReplacement(ancestors);
           if (replacement) {
@@ -1374,6 +1326,10 @@ export const collectDangerousCodeReplacementsWithOxc = (
       }
 
       if (isPropertyOnlyIdentifier(node, parent)) {
+        return;
+      }
+
+      if (isRefreshSignatureCall(parent)) {
         return;
       }
 

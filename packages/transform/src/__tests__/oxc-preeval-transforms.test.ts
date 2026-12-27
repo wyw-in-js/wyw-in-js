@@ -741,7 +741,7 @@ describe('oxc preeval transforms', () => {
       expect(() => stripTypesAndJsxWithOxc(code, filename)).not.toThrow();
     });
 
-    it('removes top-level React refresh helpers but preserves references inside deferred bodies', () => {
+    it('removes top-level React refresh helpers and keeps functions that call a signature callable', () => {
       const code = removeDangerousCodeWithOxc(
         [
           'var _s = $RefreshSig$();',
@@ -753,16 +753,122 @@ describe('oxc preeval transforms', () => {
         filename
       );
 
-      // top-level $Refresh* declarations and call sites are gone…
-      expect(code).not.toContain('var _s =');
-      expect(code).not.toContain('function $RefreshReg$');
-      expect(code).not.toContain('function $RefreshSig$');
-      expect(code).not.toMatch(/^\$RefreshReg\$\(/m);
-      // …but the callable Component body stays intact, even though it
-      // references the now-removed `_s` helper. Component is never called
-      // during preeval, so the dangling reference is harmless.
-      expect(code).toContain('function Component()');
-      expect(code).toContain('_s();');
+      expect(code).not.toContain('$RefreshReg$');
+      expect(code).not.toContain('$RefreshSig$');
+      // The body of a component or a hook still calls `_s`, and a module may
+      // call that function while it is evaluated.
+      expect(runInNewContext(`${code}; Component();`)).toBeNull();
+    });
+
+    it('keeps the component and its members when it removes a React refresh signature', () => {
+      const code = removeDangerousCodeWithOxc(
+        [
+          'var _s = $RefreshSig$();',
+          'export const Card = ({ title }) => { _s(); return title; };',
+          '_s(Card, "signature");',
+          '_c = Card;',
+          'Card.Title = "title";',
+          'export const Row = _s(wrap(_c2 = _s(() => { _s(); }, "a")), "b", false, () => [Card]);',
+          'var _c, _c2;',
+        ].join('\n'),
+        filename
+      );
+
+      expect(code).toContain('export const Card = ({ title }) =>');
+      expect(code).not.toContain('_s(Card');
+      expect(code).toContain('Card.Title = "title";');
+      expect(code).toContain(
+        'export const Row = (wrap(_c2 = (() => { _s(); })));'
+      );
+    });
+
+    it('keeps the component when the file sets window.$RefreshSig$', () => {
+      // The code that @vitejs/plugin-react 2 to 4 adds to a file.
+      const code = removeDangerousCodeWithOxc(
+        [
+          'import RefreshRuntime from "/@react-refresh";',
+          'let prevRefreshReg;',
+          'let prevRefreshSig;',
+          'if (import.meta.hot) {',
+          '  prevRefreshReg = window.$RefreshReg$;',
+          '  prevRefreshSig = window.$RefreshSig$;',
+          '  window.$RefreshReg$ = () => {};',
+          '  window.$RefreshSig$ = RefreshRuntime.createSignatureFunctionForTransform;',
+          '}',
+          'var _s = $RefreshSig$();',
+          'export const Card = _s(memo(_c = _s(() => { _s(); }, "a")), "a");',
+          'Card.Title = "title";',
+          '_c2 = Card;',
+          'var _c, _c2;',
+          '$RefreshReg$(_c, "Card$memo");',
+          '$RefreshReg$(_c2, "Card");',
+          'if (import.meta.hot) {',
+          '  window.$RefreshReg$ = prevRefreshReg;',
+          '  window.$RefreshSig$ = prevRefreshSig;',
+          '}',
+        ].join('\n'),
+        filename
+      );
+
+      expect(code).toContain('export const Card = (memo(_c = (() =>');
+      expect(code).toContain('Card.Title = "title";');
+      expect(code).not.toContain('$RefreshReg$');
+      expect(code).not.toContain('$RefreshSig$');
+    });
+
+    // The forms are what Babel and SWC write: the parentheses around an arrow
+    // function are the ones of the call.
+    it.each([
+      [
+        'a bound arrow function',
+        `const Card = _s(() => { _s(); return 'card'; }, 'a').bind(null);
+         Card();`,
+      ],
+      [
+        'an arrow function after ||',
+        `const Card = globalThis.missing || _s(() => { _s(); return 'card'; }, 'a');
+         Card();`,
+      ],
+      [
+        'an arrow function that is called at once',
+        `const card = _s(() => { _s(); return 'card'; }, 'a')();
+         card;`,
+      ],
+      [
+        'a statement that calls a function at once',
+        `let card;
+         _s(_s(() => { _s(); card = 'card'; }, 'a')(), 'b');
+         card;`,
+      ],
+      [
+        'a factory',
+        `const make = () => {
+           var _s2 = $RefreshSig$();
+           const Card = () => { _s2(); return 'card'; };
+           _s2(Card, 'a');
+           return Card;
+         };
+         const Card = make();
+         Card.title = Card();
+         Card.title;`,
+      ],
+      [
+        'a wrapper',
+        `const observer = (Component) => {
+           var _s2 = $RefreshSig$();
+           return _s2((props) => { _s2(); return Component(props); }, 'a');
+         };
+         const Card = observer(_c = () => 'card');
+         Card();
+         var _c;`,
+      ],
+    ])('evaluates %s with a React refresh signature', (_name, source) => {
+      const code = removeDangerousCodeWithOxc(
+        `var _s = $RefreshSig$();\n${source}`,
+        filename
+      );
+
+      expect(runInNewContext(code)).toBe('card');
     });
 
     it('preserves promise callbacks whose bodies touch forbidden globals (deferred body)', () => {
