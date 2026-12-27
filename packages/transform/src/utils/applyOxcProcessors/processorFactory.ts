@@ -28,10 +28,23 @@ export const isReplacementPure = (replacement: ProcessorExpression): boolean =>
 // function would be read as a block.
 const keepObjectLiteral = (
   replacementCode: string,
-  { start }: Expression,
+  { start, end }: Expression,
   ancestors: Node[]
 ): string => {
   if (!replacementCode.startsWith('{')) {
+    return replacementCode;
+  }
+
+  // The object replaces a whole sequence, `(log(), styled.a``)`. In these two
+  // places that is an error, which is better than losing `log()` silently.
+  if (
+    ancestors.some(
+      (node) =>
+        node.type === 'SequenceExpression' &&
+        node.start >= start &&
+        node.end <= end
+    )
+  ) {
     return replacementCode;
   }
 

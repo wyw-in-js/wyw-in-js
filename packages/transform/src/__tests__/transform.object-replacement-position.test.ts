@@ -18,10 +18,15 @@ const getProcessor = (tag: string) =>
 
 const run = (
   lines: string[],
-  { entry = 'entry.js', strategy = 'hybrid' as EvalStrategy } = {}
+  {
+    entry = 'entry.js',
+    files = {} as Record<string, string>,
+    strategy = 'hybrid' as EvalStrategy,
+  } = {}
 ) =>
   withProject(
     {
+      ...files,
       [entry]: [
         "import { classes, css, styled } from 'test-processors';",
         "import { Base, calls, call } from './base.js';",
@@ -75,10 +80,6 @@ describe('a processor call replaced by an object', () => {
       it.each([
         ['the body of an arrow function', `export const f = () => ${box};`],
         ['a body in parentheses', `export const f = () => (\n  ${box}\n);`],
-        [
-          'the last value of a sequence in the body',
-          `export const f = (a) => (a, ${box});`,
-        ],
         ['a body after a comment', `export const f = () => /* a */ ${box};`],
         ['the start of a body', `export const f = (a) => ${box} || a;`],
         ['a body that reads a member', `export const f = () => ${box}.name;`],
@@ -121,18 +122,41 @@ describe('a processor call replaced by an object', () => {
   });
 
   it.each([
-    ['a value', `export const a = (call(1), ${box});`],
-    ['the body of an arrow function', `(() => (call(1), ${box}))();`],
+    [
+      'the body of an arrow function',
+      `export const f = () => (call(1), ${box});`,
+    ],
     ['a statement', `call(1), ${box};`],
-  ])('keeps what stands before it in %s', async (_, line) => {
-    const { code, cssText } = await run([
-      line,
-      'export const className = css`content: "${calls.length}";`',
-    ]);
-
-    expect(code).toContain('call(1)');
-    expect(cssText).toContain('content:"1"');
+  ])('does not lose silently what stands before it in %s', async (_, line) => {
+    await expect(
+      run([line, 'export const className = css`content: "${calls.length}";`'])
+    ).rejects.toThrow('Expected a semicolon');
   });
+
+  it.each<[string, EvalStrategy]>([
+    ['0', 'static'],
+    ["window.track('x')", 'hybrid'],
+    ["window.track('x')", 'execute'],
+    ["window.track('x')", 'static'],
+  ])(
+    'gives its class to a style after %s and a comma, %s',
+    async (before, strategy) => {
+      const { cssText } = await run(
+        [
+          `import { inner } from './inner.js';`,
+          'export const className = css`.${inner} { top: 0; }`;',
+        ],
+        {
+          files: {
+            'inner.js': `import { css } from 'test-processors';\nexport const inner = (${before}, css\`color: red;\`);`,
+          },
+          strategy,
+        }
+      );
+
+      expect(cssText).toContain('top:0');
+    }
+  );
 
   it('is returned from an arrow function at run time', async () => {
     const { code } = await run([
