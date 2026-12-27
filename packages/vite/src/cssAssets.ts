@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import path from 'path';
 
 import type { ModuleNode, ResolvedConfig } from 'vite';
@@ -49,6 +50,28 @@ export const normalizeToPosix = (value: string): string =>
 export const isInside = (childPath: string, parentPath: string): boolean => {
   const rel = path.relative(parentPath, childPath);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+};
+
+// What Vite itself adds to the id of a module file: a version, or an asset or
+// a worker made of the whole file. Its other queries do not reach `transform`.
+const viteParams =
+  /(?:^|&)(?:v=[^&]*|raw|url|inline|no-inline|worker|sharedworker|worker_file&type=\w+)(?=&|$)/g;
+
+/**
+ * Names the module that a query cuts out of a file, as route splitters do
+ * (`route.tsx?tsr-split=component`): it has a text of its own, so it needs a
+ * stylesheet of its own. Empty for the file itself. A hash: a splitter may
+ * look for its query anywhere in an id, and would take the stylesheet for a
+ * part of the file.
+ */
+export const getPartName = (url: string): string => {
+  const query = url
+    .slice(url.split('?', 1)[0].length + 1)
+    .replace(viteParams, '')
+    .replace(/^&/, '');
+  return query
+    ? `.${createHash('sha256').update(query).digest('hex').slice(0, 8)}`
+    : '';
 };
 
 export const isWywCssAssetName = (value: string): boolean =>

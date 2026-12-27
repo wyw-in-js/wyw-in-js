@@ -7,6 +7,8 @@ import { createServer } from 'vite';
 
 import wyw from '@wyw-in-js/vite';
 
+import { assertSplitModulesDev } from './split-modules.mjs';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PKG_DIR = path.resolve(__dirname, '..');
@@ -184,8 +186,10 @@ const runEvalDependencyInvalidationSmoke = async (pluginOptions = {}) => {
 const main = async () => {
   await runBasicDevSmoke();
   await runEvalDependencyInvalidationSmoke();
+  await assertSplitModulesDev(PKG_DIR);
   await runBasicDevSmoke({ parallel: 2 });
   await runEvalDependencyInvalidationSmoke({ parallel: 2 });
+  await assertSplitModulesDev(PKG_DIR, { parallel: 2 });
 };
 
 main().then(
