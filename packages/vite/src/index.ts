@@ -4,7 +4,7 @@
  * returns transformed code without template literals and attaches generated source maps
  */
 
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import type { IncomingMessage, ServerResponse } from 'http';
 import path from 'path';
 
@@ -41,6 +41,7 @@ import {
 } from '@wyw-in-js/transform';
 
 import {
+  findSourceOfGeneratedCss,
   findWywCssAssetFileName,
   getPartName,
   getRelativeImportPath,
@@ -164,6 +165,11 @@ const getCssReloadTarget = (
   }
 
   return null;
+};
+
+type TransformContext = WarnContext & {
+  addWatchFile?: (id: string) => void;
+  environment?: unknown;
 };
 
 export default function wywInJS({
@@ -587,6 +593,139 @@ export default function wywInJS({
     return output;
   };
 
+  const transformModule = async (
+    context: TransformContext,
+    code: string,
+    url: string,
+    transformOptions?: boolean | { ssr?: boolean }
+  ) => {
+    const [id] = url.split('?', 1);
+    // Of the blocks of a component file (`Card.vue?vue&type=script`) one has
+    // the styles, and it goes by the name of the file. So does a block that
+    // is a file of its own (`card.ts?vue&type=script&src=true`).
+    const part =
+      supportedModuleExtensions.has(path.extname(id)) &&
+      !url.startsWith('?vue&', id.length)
+        ? getPartName(url)
+        : '';
+
+    // Do not transform ignored and generated files
+    if (
+      (!transformLibraries && url.includes('node_modules')) ||
+      !filter(url) ||
+      id in cssLookup
+    )
+      return undefined;
+
+    const log = logger.extend('vite').extend(getFileIdx(id));
+
+    log('transform %s', id);
+
+    const isSsr =
+      typeof transformOptions === 'boolean'
+        ? transformOptions
+        : Boolean(transformOptions?.ssr);
+
+    const output = await transformInTurn(
+      isSsr ? 'ssr' : 'client',
+      { code, filename: id },
+      part,
+      context
+    );
+
+    output.warnings.forEach((warning) => reportWarning(context, warning));
+
+    const relativeId = normalizeToPosix(path.relative(config.root, id));
+    const metadataFilename = replaceModuleExtension(
+      id,
+      `${part}.wyw-in-js.json`
+    );
+    const metadataRelativePath = toBundleRelativePath(metadataFilename);
+
+    // Another block of the file (`?vue&type=style`) or its text (`?raw`) has
+    // no say in the sidecar of the file.
+    if (url === id) delete metadataLookup[metadataRelativePath];
+
+    if (output.metadata) {
+      const cssFile = output.css
+        ? replaceModuleExtension(relativeId, `${part}.wyw-in-js.css`)
+        : undefined;
+
+      metadataLookup[metadataRelativePath] = stringifyTransformManifest(
+        createTransformManifest(output.metadata, {
+          cssFile,
+          source: relativeId,
+        })
+      );
+    }
+
+    // `vite build --watch`: evaluated imports are gone from the transformed
+    // code, so Rollup does not know about them. Without a watch file an edit
+    // of such a dependency would keep the cached transform and its stale
+    // CSS. The dev server tracks them in `handleHotUpdate` instead: there,
+    // `addWatchFile` would add them to the module graph.
+    if (
+      config.command === 'build' &&
+      typeof context.addWatchFile === 'function'
+    ) {
+      output.dependencies
+        .filter(isWatchFile)
+        .forEach((file) => context.addWatchFile?.(file));
+    }
+
+    // Without CSS metadata the file was not transformed.
+    if (!output.changed) {
+      cssFilesByModuleId.delete(url);
+      rootDependencies.delete(url);
+      return undefined;
+    }
+
+    // Transformed, without styles.
+    if (output.css === null) {
+      cssFilesByModuleId.delete(url);
+      rootDependencies.delete(url);
+      return { code: output.code, map: output.map };
+    }
+
+    const cssFilename = normalizeToPosix(
+      replaceModuleExtension(id, `${part}.wyw-in-js.css`)
+    );
+    cssFilesByModuleId.set(url, cssFilename);
+
+    const cssRelativePath = normalizeToPosix(
+      path.relative(config.root, cssFilename)
+    );
+
+    const cssId = `/${cssRelativePath}`;
+
+    let cssText = output.css.text;
+    if (sourceMap && output.css.map) {
+      const map = Buffer.from(output.css.map).toString('base64');
+      cssText += `/*# sourceMappingURL=data:application/json;base64,${map}*/`;
+    }
+
+    const didCssChange = cssLookup[cssFilename] !== cssText;
+    cssLookup[cssFilename] = cssText;
+    cssFileLookup[cssId] = cssFilename;
+
+    rootDependencies.set(url, output.dependencies);
+
+    if (didCssChange) {
+      const reloadTarget = getCssReloadTarget(context.environment, devServer);
+      if (reloadTarget) {
+        scheduleCssReload(reloadTarget, cssFilename);
+      }
+      if (ssrDevCssEnabled && config.command === 'serve') {
+        ssrDevCssVersion += 1;
+      }
+    }
+
+    return {
+      code: `${output.code}\nimport ${JSON.stringify(cssFilename)};\n`,
+      map: output.map,
+    };
+  };
+
   return {
     name: 'wyw-in-js',
     enforce: 'post',
@@ -735,9 +874,27 @@ export default function wywInJS({
         ],
       };
     },
-    load(url: string) {
-      const [id] = url.split('?', 1);
-      return cssLookup[id];
+    load(url: string, options?: { ssr?: boolean }) {
+      const [rawId] = url.split('?', 1);
+      const id = normalizeToPosix(rawId);
+      if (id in cssLookup) return cssLookup[id];
+
+      const generated = findSourceOfGeneratedCss(
+        id,
+        config.root,
+        supportedModuleExtensions
+      );
+      if (!generated) return undefined;
+      if (generated.cssFilename in cssLookup) {
+        return cssLookup[generated.cssFilename];
+      }
+
+      return transformModule(
+        this,
+        readFileSync(generated.source, 'utf8'),
+        generated.source,
+        options
+      ).then(() => cssLookup[generated.cssFilename]);
     },
     // Keep the query: in dev, Vite serves `<css file>?direct` as a stylesheet
     // and the bare id as a JavaScript module that injects it.
@@ -747,6 +904,16 @@ export default function wywInJS({
       if (cssLookup[id]) return importeeUrl;
       const cssFilename = cssFileLookup[id];
       if (cssFilename) return cssFilename + importeeUrl.slice(id.length);
+
+      const generated = findSourceOfGeneratedCss(
+        id,
+        config.root,
+        supportedModuleExtensions
+      );
+      if (generated) {
+        return generated.cssFilename + importeeUrl.slice(id.length);
+      }
+      return undefined;
     },
     handleHotUpdate(ctx) {
       // it's module, so just transform it
@@ -816,139 +983,12 @@ export default function wywInJS({
         );
       });
     },
-    async transform(
+    transform(
       code: string,
       url: string,
       transformOptions?: boolean | { ssr?: boolean }
     ) {
-      const [id] = url.split('?', 1);
-      // Of the blocks of a component file (`Card.vue?vue&type=script`) one has
-      // the styles, and it goes by the name of the file. So does a block that
-      // is a file of its own (`card.ts?vue&type=script&src=true`).
-      const part =
-        supportedModuleExtensions.has(path.extname(id)) &&
-        !url.startsWith('?vue&', id.length)
-          ? getPartName(url)
-          : '';
-
-      // Do not transform ignored and generated files
-      if (
-        (!transformLibraries && url.includes('node_modules')) ||
-        !filter(url) ||
-        id in cssLookup
-      )
-        return undefined;
-
-      const log = logger.extend('vite').extend(getFileIdx(id));
-
-      log('transform %s', id);
-
-      const isSsr =
-        typeof transformOptions === 'boolean'
-          ? transformOptions
-          : Boolean(transformOptions?.ssr);
-
-      const output = await transformInTurn(
-        isSsr ? 'ssr' : 'client',
-        { code, filename: id },
-        part,
-        this
-      );
-
-      output.warnings.forEach((warning) => reportWarning(this, warning));
-
-      const relativeId = normalizeToPosix(path.relative(config.root, id));
-      const metadataFilename = replaceModuleExtension(
-        id,
-        `${part}.wyw-in-js.json`
-      );
-      const metadataRelativePath = toBundleRelativePath(metadataFilename);
-
-      // Another block of the file (`?vue&type=style`) or its text (`?raw`) has
-      // no say in the sidecar of the file.
-      if (url === id) delete metadataLookup[metadataRelativePath];
-
-      if (output.metadata) {
-        const cssFile = output.css
-          ? replaceModuleExtension(relativeId, `${part}.wyw-in-js.css`)
-          : undefined;
-
-        metadataLookup[metadataRelativePath] = stringifyTransformManifest(
-          createTransformManifest(output.metadata, {
-            cssFile,
-            source: relativeId,
-          })
-        );
-      }
-
-      // `vite build --watch`: evaluated imports are gone from the transformed
-      // code, so Rollup does not know about them. Without a watch file an edit
-      // of such a dependency would keep the cached transform and its stale
-      // CSS. The dev server tracks them in `handleHotUpdate` instead: there,
-      // `addWatchFile` would add them to the module graph.
-      if (
-        config.command === 'build' &&
-        typeof this.addWatchFile === 'function'
-      ) {
-        output.dependencies
-          .filter(isWatchFile)
-          .forEach((file) => this.addWatchFile(file));
-      }
-
-      // Without CSS metadata the file was not transformed.
-      if (!output.changed) {
-        cssFilesByModuleId.delete(url);
-        rootDependencies.delete(url);
-        return undefined;
-      }
-
-      // Transformed, without styles.
-      if (output.css === null) {
-        cssFilesByModuleId.delete(url);
-        rootDependencies.delete(url);
-        return { code: output.code, map: output.map };
-      }
-
-      const cssFilename = normalizeToPosix(
-        replaceModuleExtension(id, `${part}.wyw-in-js.css`)
-      );
-      cssFilesByModuleId.set(url, cssFilename);
-
-      const cssRelativePath = normalizeToPosix(
-        path.relative(config.root, cssFilename)
-      );
-
-      const cssId = `/${cssRelativePath}`;
-
-      let cssText = output.css.text;
-      if (sourceMap && output.css.map) {
-        const map = Buffer.from(output.css.map).toString('base64');
-        cssText += `/*# sourceMappingURL=data:application/json;base64,${map}*/`;
-      }
-
-      const didCssChange = cssLookup[cssFilename] !== cssText;
-      cssLookup[cssFilename] = cssText;
-      cssFileLookup[cssId] = cssFilename;
-
-      rootDependencies.set(url, output.dependencies);
-
-      if (didCssChange) {
-        const reloadTarget = getCssReloadTarget(
-          (this as typeof this & { environment?: unknown }).environment,
-          devServer
-        );
-        if (reloadTarget) {
-          scheduleCssReload(reloadTarget, cssFilename);
-        }
-        if (ssrDevCssEnabled && config.command === 'serve') {
-          ssrDevCssVersion += 1;
-        }
-      }
-
-      return {
-        code: `${output.code}\nimport ${JSON.stringify(cssFilename)};\n`,
-        map: output.map,
-      };
+      return transformModule(this, code, url, transformOptions);
     },
   };
 }
