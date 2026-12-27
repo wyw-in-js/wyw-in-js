@@ -298,13 +298,15 @@ describe('loadWywOptions', () => {
     }
   });
 
-  it('explains that a .ts config with top-level await cannot load', () => {
+  it.each([
+    'const value = await Promise.resolve(true);\nexport default { displayName: value };\n',
+    'export default { displayName: await Promise.resolve(true) };\n',
+    'const value = await (async () => true)();\nexport default { displayName: value };\n',
+    'for await (const value of []) void value;\nexport default {};\n',
+  ])('explains that a .ts config with top-level await cannot load', (code) => {
     const root = mkdtempSync(path.join(tmpdir(), 'wyw-options-'));
     const configFile = path.join(root, 'wyw-in-js.config.ts');
-    writeFileSync(
-      configFile,
-      'const value = await Promise.resolve(true);\nexport default { displayName: value };\n'
-    );
+    writeFileSync(configFile, code);
 
     try {
       expect(() => loadWywOptions({ configFile })).toThrow(
