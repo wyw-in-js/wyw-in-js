@@ -1,5 +1,12 @@
 # @wyw-in-js/cli
 
+## 2.9.1
+
+### Patch Changes
+
+- Updated dependencies
+  - @wyw-in-js/transform@2.9.1
+
 ## 2.9.0
 
 ### Minor Changes

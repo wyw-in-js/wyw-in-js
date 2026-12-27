@@ -1,5 +1,13 @@
 # @wyw-in-js/nextjs
 
+## 2.9.1
+
+### Patch Changes
+
+- Updated dependencies
+  - @wyw-in-js/turbopack-loader@2.9.1
+  - @wyw-in-js/webpack-loader@2.9.1
+
 ## 2.9.0
 
 ### Minor Changes
