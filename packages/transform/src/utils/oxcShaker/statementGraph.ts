@@ -11,6 +11,7 @@ import type {
 } from '../collectOxcExportsAndImports';
 import type { OxcEdit } from '../oxc/fileEdits';
 import { collectOxcPatternIdentifierNames as collectPatternNames } from '../oxc/patterns';
+import { keepStatementsSeparate } from '../oxc/statementSeparators';
 import { createCallableProvenanceIndex } from './callableProvenanceIndex';
 import {
   collectMutations,
@@ -857,5 +858,10 @@ export const shakeOxcToESM = (
     }
   });
 
-  return finalizeShakenModule(code, filename, replacements, options);
+  return finalizeShakenModule(
+    code,
+    filename,
+    keepStatementsSeparate(code, parsed.program, replacements),
+    options
+  );
 };

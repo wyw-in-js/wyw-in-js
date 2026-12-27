@@ -1,5 +1,6 @@
 import type { Program } from 'oxc-parser';
 
+import { keepStatementsSeparate } from '../oxc/statementSeparators';
 import { applyOxcEdits, mergeOxcRemovals } from '../oxc/fileEdits';
 import { getOxcParserLanguage } from '../oxcParserLanguage';
 import {
@@ -137,7 +138,10 @@ export const removeUnusedAfterReplacement = (
         return current;
       }
 
-      const next = applyOxcEdits(current, removals);
+      const next = applyOxcEdits(
+        current,
+        keepStatementsSeparate(current, program, removals)
+      );
       try {
         program = parseOxc(next, filename);
         pipelineCleanup.recordIteration(

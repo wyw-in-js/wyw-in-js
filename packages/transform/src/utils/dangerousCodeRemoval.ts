@@ -5,6 +5,8 @@ import {
   type OxcEdit,
   type OxcEditRange,
 } from './oxc/fileEdits';
+import { parseOxcProgram } from './oxc/parse';
+import { keepStatementsSeparate } from './oxc/statementSeparators';
 import { collectDangerousCodeReplacementsWithOxc } from './oxcPreevalTransforms';
 
 export type DangerousCodePlan = {
@@ -31,7 +33,11 @@ export const createDangerousCodePlanWithOxc = (
 
   return {
     removedSpans: replacements.map(({ end, start }) => ({ end, start })),
-    replacements,
+    replacements: keepStatementsSeparate(
+      code,
+      parseOxcProgram(code, filename),
+      replacements
+    ),
     runtimeOnlyProcessorSpans: replacements
       .filter((replacement) => replacement.kind === 'component')
       .map(({ end, start }) => ({ end, start })),
