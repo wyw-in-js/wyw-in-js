@@ -207,6 +207,12 @@ const turbopackLoader: Loader = function turbopackLoader(
       }
     }
 
+    // The resolver of Next.js 15 fails on an absolute request.
+    if (path.isAbsolute(dependency)) {
+      this.addDependency(stripQueryAndHash(dependency));
+      return;
+    }
+
     await asyncResolve(dependency, this.resourcePath);
   };
 

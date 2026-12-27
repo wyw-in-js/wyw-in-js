@@ -231,6 +231,106 @@ describe('turbopack-loader', () => {
     expect(emitted.code).toContain('import "./entry.wyw-in-js.module.css";');
   });
 
+  describe('a single transform dependency', () => {
+    // The resolver of Next.js 15 refuses absolute requests in this way.
+    const runWithDependency = async (dependency: string, resolved?: string) => {
+      const { default: turbopackLoader } = await import('../index');
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wyw-turbo-'));
+      const resourcePath = path.join(tmpDir, 'entry.tsx');
+      const resolvedPath = path.join(tmpDir, 'dep.ts');
+      fs.writeFileSync(resourcePath, 'export const x = 1;\n');
+
+      transformMock.mockImplementation(async (_services, code) => {
+        return {
+          code,
+          sourceMap: null,
+          cssText: '.a{color:red}',
+          dependencies: [dependency],
+          dependencyResolutions: resolved
+            ? [{ resolved, source: dependency }]
+            : [],
+        };
+      });
+
+      const addDependency = jest.fn();
+      const resolveRequests: string[] = [];
+
+      const code = await new Promise<string | undefined>((resolve, reject) => {
+        turbopackLoader.call(
+          {
+            addDependency,
+            async: jest.fn(),
+            callback: (err: Error | null, result?: string) => {
+              if (err) reject(err);
+              else resolve(result);
+            },
+            emitWarning: jest.fn(),
+            getOptions: () => ({}),
+            getResolve: () => async (_context: string, request: string) => {
+              resolveRequests.push(request);
+
+              if (path.isAbsolute(request)) {
+                throw new Error(
+                  'server relative imports are not implemented yet'
+                );
+              }
+
+              return resolvedPath;
+            },
+            resourcePath,
+          } as any,
+          fs.readFileSync(resourcePath, 'utf8'),
+          null
+        );
+      });
+
+      return { addDependency, code, resolvedPath, resolveRequests };
+    };
+
+    it('registers an absolute path without resolving it', async () => {
+      const { addDependency, code, resolveRequests } = await runWithDependency(
+        '/abs/project/values.ts'
+      );
+
+      expect(resolveRequests).toEqual([]);
+      expect(addDependency.mock.calls).toEqual([['/abs/project/values.ts']]);
+      expect(code).toContain('import "./entry.wyw-in-js.module.css";');
+    });
+
+    it('registers an absolute path without its query and hash', async () => {
+      const { addDependency, code, resolveRequests } = await runWithDependency(
+        '/abs/project/values.ts?x=1#y'
+      );
+
+      expect(resolveRequests).toEqual([]);
+      expect(addDependency.mock.calls).toEqual([['/abs/project/values.ts']]);
+      expect(code).toContain('import "./entry.wyw-in-js.module.css";');
+    });
+
+    it('registers the resolved path of an absolute path that has one', async () => {
+      const { addDependency, code, resolveRequests } = await runWithDependency(
+        '/abs/project/node_modules/tokens/index.ts',
+        '/abs/project/packages/tokens/index.ts'
+      );
+
+      expect(resolveRequests).toEqual([]);
+      expect(addDependency.mock.calls).toEqual([
+        ['/abs/project/packages/tokens/index.ts'],
+      ]);
+      expect(code).toContain('import "./entry.wyw-in-js.module.css";');
+    });
+
+    it('resolves a specifier once', async () => {
+      const { addDependency, code, resolvedPath, resolveRequests } =
+        await runWithDependency('./dep');
+
+      expect(resolveRequests).toEqual(['./dep']);
+      expect(addDependency.mock.calls).toEqual([[resolvedPath]]);
+      expect(code).toContain('import "./entry.wyw-in-js.module.css";');
+    });
+  });
+
   it('keeps resolution failures fatal when the transform has no resolved path', async () => {
     const { default: turbopackLoader } = await import('../index');
 
