@@ -222,6 +222,73 @@ describe('vite preserveCssPaths', () => {
     );
   });
 
+  it('keeps a client directive above the css import of preserveModules chunks', async () => {
+    const { default: wywInJS } = await loadWywInJS();
+
+    const outputOptions = {
+      format: 'es',
+      preserveModules: true,
+      preserveModulesRoot: '/project/src',
+    };
+
+    const plugin = wywInJS({ preserveCssPaths: true });
+    plugin.configResolved?.({
+      root: '/project',
+      mode: 'production',
+      command: 'build',
+      base: '/',
+      createResolver: () => jest.fn().mockResolvedValue(undefined),
+      build: {
+        lib: { entry: '/project/src/index.ts', formats: ['es'] },
+        cssCodeSplit: true,
+        rollupOptions: { output: outputOptions },
+      },
+    } as any);
+
+    fake.answerOnce(() =>
+      withCss('export const root = "root";', '.root { color: red; }')
+    );
+
+    await plugin.transform?.call(
+      { warn: jest.fn() } as any,
+      '"use client";\nexport const root = "root";',
+      '/project/src/index.ts'
+    );
+
+    const bundle = {
+      'index.js': {
+        type: 'chunk',
+        fileName: 'index.js',
+        code: '"use client";\n/* empty css */\nexport const root = "root";\n',
+        facadeModuleId: '/project/src/index.ts',
+      },
+      'index.wyw-in-js.css': {
+        type: 'asset',
+        fileName: 'index.wyw-in-js.css',
+        name: '/project/src/index.wyw-in-js.css',
+        source: '.root { color: red; }',
+      },
+    };
+
+    const expected =
+      '"use client";import "./index.wyw-in-js.css";\n\n/* empty css */\nexport const root = "root";\n';
+
+    plugin.generateBundle?.(
+      outputOptions as any,
+      bundle as any,
+      false as never
+    );
+    expect((bundle['index.js'] as any).code).toBe(expected);
+
+    // A chunk that already loads the stylesheet is left alone.
+    plugin.generateBundle?.(
+      outputOptions as any,
+      bundle as any,
+      false as never
+    );
+    expect((bundle['index.js'] as any).code).toBe(expected);
+  });
+
   it('restores renamed root-level css imports for preserveModules chunks without build.lib', async () => {
     const { default: wywInJS } = await loadWywInJS();
 

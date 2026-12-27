@@ -216,7 +216,7 @@ export const escapeForRegExp = (value: string): string =>
 
 export const hasStaticImport = (code: string, specifier: string): boolean =>
   new RegExp(
-    `(^|\\n)\\s*import\\s*(?:["']${escapeForRegExp(
+    `(^|[;\\n])\\s*import\\s*(?:["']${escapeForRegExp(
       specifier
     )}["']|[^\\n;]+\\s+from\\s+["']${escapeForRegExp(specifier)}["'])`,
     'm'
@@ -245,6 +245,40 @@ export const hasCssLoadStatement = (
     ? hasRequireCall(code, specifier)
     : hasStaticImport(code, specifier);
 
+const TRIVIA = /(?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*/y;
+const STRING_LITERAL = /"(?:[^"\\\n\r]|\\[\s\S])*"|'(?:[^'\\\n\r]|\\[\s\S])*'/y;
+// What makes a string at the end of a line the start of a longer expression.
+const CONTINUATION =
+  /[.,([`*/%&|^<>=?]|\+(?!\+)|-(?!-)|!=|(?:in|instanceof)(?![\w$])/y;
+
+const skip = (pattern: RegExp, code: string, from: number): number => {
+  const matcher = new RegExp(pattern);
+  matcher.lastIndex = from;
+  return matcher.test(code) ? matcher.lastIndex : from;
+};
+
+/**
+ * Finds the end of the directive prologue (`'use client'`, `"use strict"`)
+ * that starts at `from`, or returns `from` if there is none.
+ */
+const findDirectivePrologueEnd = (code: string, from: number): number => {
+  const literalStart = skip(TRIVIA, code, from);
+  const literalEnd = skip(STRING_LITERAL, code, literalStart);
+  if (literalEnd === literalStart) return from;
+
+  const next = skip(TRIVIA, code, literalEnd);
+  if (code[next] === ';') return findDirectivePrologueEnd(code, next + 1);
+
+  const endsWithoutSemicolon =
+    next === code.length ||
+    (/[\n\r\u2028\u2029]/.test(code.slice(literalEnd, next)) &&
+      skip(CONTINUATION, code, next) === next);
+
+  return endsWithoutSemicolon
+    ? findDirectivePrologueEnd(code, literalEnd)
+    : from;
+};
+
 export const prependCssLoadStatement = (
   code: string,
   specifier: string,
@@ -262,18 +296,14 @@ export const prependCssLoadStatement = (
     }
   }
 
-  if (format === 'cjs') {
-    const directiveMatch =
-      /^(?:\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*');)+/.exec(
-        code.slice(insertAt)
-      );
+  // A directive counts only above every other statement, imports included.
+  const prologueEnd = findDirectivePrologueEnd(code, insertAt);
+  const separator =
+    prologueEnd > insertAt && code[prologueEnd - 1] !== ';' ? '\n' : '';
 
-    if (directiveMatch) {
-      insertAt += directiveMatch[0].length;
-    }
-  }
-
-  return `${code.slice(0, insertAt)}${statement}${code.slice(insertAt)}`;
+  return `${code.slice(0, prologueEnd)}${separator}${statement}${code.slice(
+    prologueEnd
+  )}`;
 };
 
 export const getWywCssAssetFileNames = (
