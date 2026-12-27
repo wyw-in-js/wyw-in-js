@@ -169,6 +169,9 @@ const minifyClassNames =
   this.options.processors?.dxstyle?.minifyClassNames ?? false;
 ```
 
+`this.options.outputMetadata` tells whether the build writes metadata. A processor can skip work that only feeds the
+metadata when it is `false`. It is optional, so treat `undefined` as unknown.
+
 ## Static Evaluation Contract
 
 In v2, processors can optionally describe their static semantics without relying on transform-specific metadata shapes.

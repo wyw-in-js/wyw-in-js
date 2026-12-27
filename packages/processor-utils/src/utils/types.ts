@@ -8,6 +8,7 @@ export interface IOptions {
   classNameSlug?: string | ClassNameFn;
   displayName: boolean;
   extensions?: string[];
+  outputMetadata?: boolean;
   processors?: WywInJsProcessorOptions;
   variableNameConfig?: 'var' | 'dashes' | 'raw';
   variableNameSlug?: string | VariableNameFn;
