@@ -71,7 +71,8 @@ type JobState = {
 type WorkerSlot = {
   /** Files routed to this worker; breaks ties between idle workers. */
   assigned: number;
-  exited: boolean;
+  /** Set once the worker takes no more messages: it stops or has exited. */
+  closed: boolean;
   index: number;
   inFlight: number;
   /** Set once the worker has loaded; a worker that never does is not respawned. */
@@ -105,7 +106,7 @@ export const getDefaultTransformWorkerCount = (): number =>
 // Answers a resolve request of a worker with what `resolve` gives, or with
 // an error when the scope that resolves `specifier` is disposed.
 const answerResolve = (
-  worker: Worker,
+  slot: WorkerSlot,
   requestId: number,
   specifier: string,
   resolve: (() => Promise<string | null> | string | null) | undefined
@@ -115,12 +116,16 @@ const answerResolve = (
       Extract<MainToWorkerMessage, { type: 'resolved' }>,
       'error' | 'result'
     >
-  ) =>
-    worker.postMessage({
+  ) => {
+    // An answer can come after the job that asked has failed and the pool has
+    // closed. Posting it to a thread that has ended throws under Bun 1.3.5.
+    if (slot.closed) return;
+    slot.worker.postMessage({
       ...payload,
       requestId,
       type: 'resolved',
     } satisfies MainToWorkerMessage);
+  };
   if (!resolve) {
     reply({
       error: serializeError(
@@ -314,10 +319,11 @@ export class TransformWorkerPool {
     this.#engineHosts.clear();
     this.#assignments.clear();
     await Promise.all(
-      this.#slots.map(({ exited, worker }) =>
-        exited
+      this.#slots.map((slot) =>
+        slot.closed
           ? undefined
           : new Promise<void>((resolve) => {
+              const { worker } = slot;
               // Idle workers are unref'd; keep the process alive until they
               // have stopped their eval runners and exited.
               worker.ref();
@@ -334,6 +340,8 @@ export class TransformWorkerPool {
               worker.postMessage({
                 type: 'shutdown',
               } satisfies MainToWorkerMessage);
+              // eslint-disable-next-line no-param-reassign
+              slot.closed = true;
             })
       )
     );
@@ -374,7 +382,9 @@ export class TransformWorkerPool {
   }
 
   #broadcast(message: MainToWorkerMessage) {
-    this.#slots.forEach((slot) => slot.worker.postMessage(message));
+    this.#slots.forEach((slot) => {
+      if (!slot.closed) slot.worker.postMessage(message);
+    });
   }
 
   #pickSlot(filename: string): WorkerSlot {
@@ -406,7 +416,7 @@ export class TransformWorkerPool {
     worker.unref();
     const slot: WorkerSlot = {
       assigned,
-      exited: false,
+      closed: false,
       index,
       inFlight: 0,
       ready: false,
@@ -417,7 +427,7 @@ export class TransformWorkerPool {
     );
     worker.on('error', (error) => this.#onWorkerFailure(slot, error));
     worker.on('exit', (code) => {
-      slot.exited = true;
+      slot.closed = true;
       if (!this.#disposed) {
         this.#onWorkerFailure(
           slot,
@@ -445,7 +455,7 @@ export class TransformWorkerPool {
           this.#jobs.get(message.jobId)?.job?.asyncResolve ??
           this.#resolvers.get(message.scopeId);
         answerResolve(
-          slot.worker,
+          slot,
           message.requestId,
           message.what,
           asyncResolve &&
@@ -456,7 +466,7 @@ export class TransformWorkerPool {
       case 'engineResolve': {
         const host = this.#engineHosts.get(message.scopeId);
         answerResolve(
-          slot.worker,
+          slot,
           message.requestId,
           message.request.specifier,
           host && (() => host.resolve(message.callId, message.request))
@@ -538,6 +548,8 @@ export class TransformWorkerPool {
   }
 
   #replace(slot: WorkerSlot): WorkerSlot {
+    // eslint-disable-next-line no-param-reassign
+    slot.closed = true;
     slot.worker.removeAllListeners();
     slot.worker.terminate().catch(() => undefined);
     const replacement = this.#spawn(slot.index, slot.assigned);
