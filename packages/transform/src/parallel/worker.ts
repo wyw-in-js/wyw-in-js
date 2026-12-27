@@ -62,6 +62,13 @@ if (parseCacheEntries) {
   setParseCacheLimit(parseCacheEntries);
 }
 
+// In Bun 1.3.5 `port.close()` does nothing, and a thread lives until its port
+// has no listener. Bun 1.2.22 can crash when a thread of the pool ends by
+// itself: there the pool terminates the threads.
+const endsWithoutListener =
+  !process.versions.bun ||
+  process.versions.bun.localeCompare('1.3.5', 'en', { numeric: true }) >= 0;
+
 const scopes = new Map<number, WorkerScope>();
 const pendingRequests = new Map<number, PendingRequest>();
 let lastRequestId = 0;
@@ -253,7 +260,7 @@ const runTransform = async (
   }
 };
 
-port.on('message', (message: MainToWorkerMessage) => {
+const handleMessage = (message: MainToWorkerMessage) => {
   switch (message.type) {
     case 'scope':
       scopes.set(message.scopeId, createScope(message.config));
@@ -308,11 +315,14 @@ port.on('message', (message: MainToWorkerMessage) => {
       // Stopping the eval runners releases the last handles of this thread,
       // so it exits once the port is closed.
       [...scopes.keys()].forEach(disposeScope);
+      if (endsWithoutListener) port.off('message', handleMessage);
       port.close();
       break;
     default:
       break;
   }
-});
+};
+
+port.on('message', handleMessage);
 
 post({ type: 'ready' });

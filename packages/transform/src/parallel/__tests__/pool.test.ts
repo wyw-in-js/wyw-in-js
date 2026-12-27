@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 
 import { createParallelTransforms } from '../adapter';
 import { createTransformWorkerPool, TransformWorkerPool } from '../pool';
@@ -229,6 +230,11 @@ describe('transform worker pool', () => {
       'transform worker failed to start: cannot load'
     );
     await expect(scope.transform(job)).rejects.toThrow('failed to start');
+    // The threads have ended by now, and their slots stay.
+    await new Promise((settle) => {
+      setTimeout(settle, 100);
+    });
+    expect(() => scope.dispose()).not.toThrow();
     await brokenPool.dispose();
   });
 
@@ -253,6 +259,63 @@ describe('transform worker pool', () => {
     ).toThrow('disposed');
     expect((await running).cssText).toContain('color:green');
     await disposed;
+  });
+
+  it('ends its workers without terminating them', async () => {
+    const theme = join(root, 'theme.js');
+    writeFileSync(theme, "export const color = ['r', 'e', 'd'].join('');\n");
+    const { cssText } = await createScope().transform({
+      asyncResolve: async (what) =>
+        what === './theme' ? theme : processorFile,
+      code: [
+        "import { css } from 'test-css-processor';",
+        "import { color } from './theme';",
+        'export const box = css`color: ${color};`;',
+      ].join('\n'),
+      filename: join(root, 'box.ts'),
+    });
+    expect(cssText).toContain('color:red');
+
+    const terminate = jest.spyOn(Worker.prototype, 'terminate');
+    try {
+      await pool.dispose();
+      expect(terminate).not.toHaveBeenCalled();
+    } finally {
+      terminate.mockRestore();
+    }
+  });
+
+  it('drops an answer that comes after the pool has closed', async () => {
+    let requests = 0;
+    let answer: (id: string) => void = () => {};
+    const lateAnswer = new Promise<string>((settle) => {
+      answer = settle;
+    });
+    const transformed = createScope().transform({
+      asyncResolve: async (what) => {
+        if (what === './missing') throw new Error('cannot resolve');
+        if (what !== './late') return processorFile;
+        requests += 1;
+        return requests === 1 ? join(root, 'late.js') : lateAnswer;
+      },
+      code: [
+        "import { css } from 'test-css-processor';",
+        "import { a } from './missing';",
+        "import { b } from './late';",
+        'export const box = css`color: ${a}${b};`;',
+      ].join('\n'),
+      filename: join(root, 'box.ts'),
+    });
+    writeFileSync(join(root, 'late.js'), "export const b = ['b'].join('');\n");
+
+    await expect(transformed).rejects.toThrow("module './missing'");
+    expect(requests).toBe(2);
+    await pool.dispose();
+    answer(join(root, 'late.js'));
+    // An error while the answer is posted would be an unhandled rejection.
+    await new Promise((settle) => {
+      setTimeout(settle, 20);
+    });
   });
 });
 
