@@ -2,6 +2,7 @@ import { parseOxcFragmentProgram } from '../oxc/parse';
 import { createOxcLocationLookup } from '../oxc/sourceLocations';
 import { createCallableMutationHintsReader } from '../oxcShaker/callableMutations';
 import * as recursiveProof from './recursiveProof';
+import * as staticCallProof from './staticCallProof';
 import { collectPureAnnotatedInvocationSpans } from './pureAnnotations';
 import { analyzeProgram, createSpanLookup, parseOxc } from './scopeAnalysis';
 import { expressionSpanKey } from './snapshotReplay';
@@ -78,6 +79,7 @@ const evaluateOxcStaticResultAt = (
     rootMutationsByBinding: analysis.rootMutationsByBinding,
     staticBindings,
     staticCallProof: recursiveProof.create(),
+    staticCallProofs: staticCallProof.createProofs(env),
     staticImportAliases: new Map(),
     staticValueCandidates: [],
     staticValues: [],

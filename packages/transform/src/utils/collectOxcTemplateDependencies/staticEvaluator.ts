@@ -17,8 +17,8 @@ import {
 } from './staticMutationChecks';
 import { toMutationBindingKey } from './mutationBindingIdentity';
 import * as timeline from './mutationTimeline';
-import * as recursiveProof from './recursiveProof';
 import { resolveBindingAt } from './scopeAnalysis';
+import * as staticCallProof from './staticCallProof';
 import {
   getBindingDirectTimeline,
   getBindingHazardTimeline,
@@ -73,8 +73,13 @@ export { createOxcStaticCallableValue } from './staticEvaluationRuntime';
 export const isKnownPureStaticCall = (
   node: Node,
   ctx: ExtractionContext,
-  env?: EvalEnv
+  env: EvalEnv = new Map()
 ): boolean => {
+  const answer = staticCallProof.getAnswer(node, ctx, env);
+  if (answer !== undefined) {
+    return answer;
+  }
+
   // Tagged templates are classified more precisely by the destructuring
   // projection gate. Treating them as ordinary binding mutations here would
   // make one processor template invalidate every later use of the tag.
@@ -126,21 +131,7 @@ export const isKnownPureStaticCall = (
     return true;
   }
 
-  const proofEnv = env ?? new Map();
-  const proofState =
-    proofEnv.size === 0
-      ? ctx.staticCallProof
-      : recursiveProof.partial(ctx.staticCallProof);
-  return recursiveProof.run(node, proofState, () => {
-    const proofCtx: ExtractionContext = {
-      ...ctx,
-      currentExpressionStart: node.start,
-      rootMutationHazardsByBinding: timeline.withoutTimelineMapNode(
-        ctx.rootMutationHazardsByBinding,
-        node
-      ),
-      staticCallProof: recursiveProof.partial(ctx.staticCallProof),
-    };
+  return staticCallProof.run(node, ctx, env, (proofCtx, proofEnv) => {
     const isScalar = (value: unknown): boolean =>
       value === null ||
       typeof value === 'string' ||
@@ -450,8 +441,11 @@ export const evaluateStatic = (
           (hazard, proofCtx) => isKnownPureStaticCall(hazard, proofCtx, env)
         )
       : null;
-    if (valueCacheKey && env.has(valueCacheKey)) {
-      return env.get(valueCacheKey);
+    if (valueCacheKey) {
+      if (env.has(valueCacheKey)) {
+        return env.get(valueCacheKey);
+      }
+      ctx.proofReads?.missingNames.add(valueCacheKey);
     }
 
     if (stack.includes(binding.name)) {
