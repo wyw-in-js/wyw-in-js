@@ -283,9 +283,12 @@ describe.each(ENGINES)('a changed config file on $name', (engineCase) => {
       );
       session.invalidate([project.path('plain/custom.js')]);
 
-      await expect(transformSlug(session)).rejects.toThrow(
-        'Unsupported eval.strategy "invalid"'
+      // Not `.rejects`: right after an awaited message from a worker thread it
+      // never settles in `bun test` 1.4 (https://github.com/oven-sh/bun/issues/37189).
+      const error = await transformSlug(session).catch(
+        (reason: unknown) => reason
       );
+      expect(String(error)).toContain('Unsupported eval.strategy "invalid"');
     },
     TIMEOUT
   );
