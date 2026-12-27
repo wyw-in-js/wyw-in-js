@@ -40,7 +40,7 @@ export async function* evalFile(
     }
     const prevalPayload = createPrevalPayload({
       emitWarning: this.services.emitWarning,
-      evalDependencies: preevalResult.executeSideEffectDependencies,
+      evalDependencies: preevalResult.classImportDependencies,
       filename,
       strategy,
       staticDependencies: preevalResult.staticDependencies,
@@ -98,7 +98,7 @@ export async function* evalFile(
     emitWarning: this.services.emitWarning,
     evalDependencies: [
       ...evaluated.dependencies,
-      ...(preevalResult?.executeSideEffectDependencies ?? []),
+      ...(preevalResult?.classImportDependencies ?? []),
     ],
     evalDependencyResolutions: evaluated.dependencyResolutions,
     evalValues: evaluated.values,
