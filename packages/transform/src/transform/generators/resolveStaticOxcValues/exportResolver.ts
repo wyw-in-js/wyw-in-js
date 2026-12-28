@@ -629,18 +629,21 @@ function* resolveOwnExportOutcome(
     }
   }
 
-  const value = evaluateOxcStaticExpressionAt(
-    code,
-    filename,
-    {
-      end: target.expression.end,
-      start: target.expression.start,
-    },
-    env,
-    getStaticBindings(action),
-    sourcePreevalForExpression?.processorManagedExpressionSpans,
-    memo.nodeEnvFallbacks
-  );
+  const value =
+    target.expression.type === 'Literal'
+      ? target.expression.value
+      : evaluateOxcStaticExpressionAt(
+          code,
+          filename,
+          {
+            end: target.expression.end,
+            start: target.expression.start,
+          },
+          env,
+          getStaticBindings(action),
+          sourcePreevalForExpression?.processorManagedExpressionSpans,
+          memo.nodeEnvFallbacks
+        );
   if (!isOxcStaticSerializableValue(value)) {
     const metadataResult = yield* resolveProcessorExport();
     if (metadataResult) {
