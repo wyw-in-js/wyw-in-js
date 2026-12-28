@@ -388,7 +388,13 @@ const createRequestAnalysis = ({
       expressionSpanLookup &&
       matchesSpanLookup(node, expressionSpanLookup)
     ) {
-      result.targetExpressions.push(node as Expression);
+      // Values are matched to spans by order, so a span gives one node, the
+      // outermost: `a?.b` is a ChainExpression around a MemberExpression with
+      // the same span. A parent is visited right before its children.
+      const previous = result.targetExpressions.at(-1);
+      if (previous?.start !== node.start || previous.end !== node.end) {
+        result.targetExpressions.push(node as Expression);
+      }
     }
   };
 
