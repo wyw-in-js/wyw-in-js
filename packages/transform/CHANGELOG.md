@@ -1,5 +1,29 @@
 # @wyw-in-js/transform
 
+## 2.9.1
+
+### Patch Changes
+
+- 0f2f500: Styles that refer to a component no longer depend on the order in which a dev server with React Fast Refresh compiles the files. When the file of the component was compiled first, `${Card.Title}` failed with the `hybrid` and `execute` strategies, and `styled(Inner)` failed with the `static` strategy when `Inner` was a wrapped component, such as `observer(…)`. `styled(Inner)` now also works when `Inner` is a `memo(…)` component with a hook in the same file.
+- 77617c5: Keep loading the CSS of a file when a class from it is used in styles only and the same import also names a type: `import { box, type Props } from './box'`. The import was left with the type, so it disappeared together with the types, and the styles of `./box` were lost without an error. This affected bundlers that give TypeScript source to WyW-in-JS, such as webpack, Rspack and Next.js. The same is fixed for a type without the `type` keyword, for a class that is otherwise used only in `typeof box`, and for a file that has another variable with the name of the class.
+- 6caad8a: Keep loading the CSS of a class that is used in a style when the style is evaluated at build time. For example, with `import { box, double } from './box'` and `const width = double(2)`, the style `` css`.${box} { width: ${width}px; }` `` lost `import './box'`, so the CSS of `./box` could be missing without an error. The same is fixed for a class that reaches the style through a function or an array, and with `eval.strategy: 'execute'` also through a constant or an object. The order of the kept imports can change: they stand in the order in which the styles read the classes.
+- b2d6ddd: Fix builds with worker threads (the `parallel` option, or `--workers` of the CLI) under Bun 1.3.5. `vite build` failed with "Unexpected early exit", the CLI exited with code 0 and printed no error when a style failed, and other builds ended two seconds late.
+- 5cdda16: Fix builds that became about three times longer with every further call of a local helper with a constant, such as `rem(gutter)`, in one file. Ten such calls took seconds, and twenty did not finish.
+- e60ecbb: Keep two statements apart when the one between them is removed. In code without semicolons, the `;` in front of a line such as `;[1, 2].forEach(…)` was removed together with an unused constant above it. JavaScript then read that line as a continuation of the statement before it, and the module threw an error or got a wrong value. The same happened in modules that are evaluated at build time.
+- 38ae972: Fix the build error "Expected a semicolon or an implicit semicolon after a statement" for a `styled` call that is the body of an arrow function or starts a statement, such as ``const make = () => styled(Button)`…` ``.
+- 1526877: Remove a `/* @__NO_SIDE_EFFECTS__ */` or `/* @__PURE__ */` comment together with the function or constant it stands before. When only a style needed that declaration, the comment stayed in the output and applied to the next function or call. Bundlers then dropped that call, although it had side effects.
+- f7c406a: Warn when a style uses the declared value of an imported object, and the file that declares the object may change it later: `export const o = { a: 5 }; const q = o; q.a = 7;`. With the `hybrid` (default) and `static` strategies such a style gets `5`, while the program computes `7`. The same holds for a `let` variable that is assigned in a block or a loop. wyw-in-js 3.0 will use the final value, so with `hybrid` the CSS of such a style can change, or its build can stop, and `static` will stop the build.
+
+  The generated CSS and code are the same as before. The warning names the object and, where it is known, one line that may change it; after you repair that line, the next build can name another one. It is printed once, or once per worker with `parallel`, and only when a style uses the declared value.
+
+  To remove the warning, give the object its final value where it is declared. If the line is a call that only reads the object, pass it a copy in that call: `log({ ...o })`.
+
+- da3c1af: Warn when a style does not get the real value of `process.env.NODE_ENV`. With the `hybrid` (default) and `static` strategies, `process.env.NODE_ENV === 'production' ? 'red' : 'blue'` gives `blue` in a production build, unless the bundler has already put the value into the code. The reason is that a comparison, `typeof` and the left side of `??`, `||` and `&&` count every `process.env` variable as not set. wyw-in-js 3.0 will read the real `NODE_ENV` there, as `execute` does today, so the CSS of such a style can change, or its build can stop.
+
+  The generated CSS and code are the same as before. The warning names the file, the expression and, where it is known, the line. It is printed once for each place, or once per worker with `parallel`, and only when the real value gives another result there.
+
+  To get the real value now, write a comparison with `String(process.env.NODE_ENV)` for `hybrid`, or set `eval.strategy` to `execute`. In `${process.env.NODE_ENV !== 'production' && '…'}` also write `? '…' : ''` instead of `&& '…'`: with the real value it gives `false`, and that stops a production build.
+
 ## 2.9.0
 
 ### Minor Changes
