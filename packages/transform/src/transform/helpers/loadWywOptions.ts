@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import Module, { createRequire } from 'module';
 import path from 'path';
 import { pathToFileURL } from 'url';
+import { Script } from 'vm';
 
 import { cosmiconfigSync } from 'cosmiconfig';
 
@@ -106,7 +107,9 @@ const synchronousLoadingError = (
   if (
     getErrorCode(error) !== 'ERR_REQUIRE_ASYNC_MODULE' &&
     !message.includes('require() async module') &&
-    !message.includes('top-level await')
+    !message.includes('top-level await') &&
+    // A plain function parses `await (…)` as a call of a function `await`.
+    !message.includes('await is not defined')
   ) {
     return null;
   }
@@ -119,6 +122,19 @@ const synchronousLoadingError = (
       'or depend on async ESM modules. Remove top-level await or switch to a synchronous config.'
   );
 };
+
+const parsesAs = (kind: 'async function' | 'function', body: string) => {
+  try {
+    return Boolean(new Script(`(${kind} () {${body}\n})`));
+  } catch {
+    return false;
+  }
+};
+
+// The syntax error of a top-level await names it only in some runtimes. Bun 1.3
+// does not parse in `new Script()`: there loadTypeScriptConfig finds the cause.
+const hasTopLevelAwait = (code: string): boolean =>
+  !parsesAs('function', code) && parsesAs('async function', code);
 
 // Compiles like cosmiconfig's .ts loader but evaluates the output in memory:
 // cosmiconfig writes it to a shared <name>.cjs next to the config, which loads
@@ -173,7 +189,13 @@ const compileTypeScriptConfig = (
     };
     compiled.filename = realFilepath;
     compiled.paths = nodeModulePaths(path.dirname(realFilepath));
-    compiled._compile(outputText, realFilepath);
+    try {
+      compiled._compile(outputText, realFilepath);
+    } catch (error) {
+      throw hasTopLevelAwait(outputText)
+        ? new SyntaxError('top-level await')
+        : error;
+    }
     return (compiled.exports as { default?: unknown }).default;
   } catch (error) {
     const asyncError = synchronousLoadingError(filepath, error);
