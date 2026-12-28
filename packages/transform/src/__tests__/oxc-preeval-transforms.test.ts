@@ -1002,6 +1002,198 @@ describe('oxc preeval transforms', () => {
       expect(code).toContain('const _exp = () => BareInputField;');
     });
 
+    describe('a HOC call inside a larger expression', () => {
+      const header = [
+        'import * as React from "react";',
+        'import { forwardRef, memo } from "react";',
+        'import { connect, withHoc } from "redux";',
+        'const flag = true;',
+        'const missing = null;',
+        'const Base = () => "base";',
+      ].join('\n');
+
+      const prepare = (source: string): string =>
+        removeDangerousCodeWithOxc(`${header}\n${source}`, filename, {
+          hocs: { redux: ['connect', 'withHoc'] },
+        });
+
+      const emit = (prepared: string): string =>
+        emitOxcCommonJS(
+          stripTypesAndJsxWithOxc(prepared, filename).code,
+          filename
+        ).code;
+
+      const evaluate = (source: string): unknown => {
+        const exports: Record<string, unknown> = {};
+        runInNewContext(
+          emit(prepare(source)),
+          { exports, module: { exports }, require: () => ({}) },
+          { timeout: 100 }
+        );
+        return exports.out;
+      };
+
+      it.each([
+        ['right of &&', 'flag && memo(Base)'],
+        ['right of ||', 'missing || memo(Base)'],
+        ['right of ??', 'missing ?? memo(Base)'],
+        ['of a namespace import', 'flag && React.memo(Base)'],
+        ['named in the options', 'flag && connect(flag)(Base)'],
+        ['as the whole initializer', 'memo(Base)'],
+        ['as an argument', '((value) => value)(memo(Base))'],
+        ['as an array item', '[memo(Base)][0]'],
+        ['as an arrow body', '(() => memo(Base))()'],
+      ])('gives a function that returns null: %s', (_name, expression) => {
+        const out = evaluate(`export const out = ${expression};`);
+
+        expect(typeof out).toBe('function');
+        expect((out as () => unknown)()).toBeNull();
+      });
+
+      it.each([
+        ['flag && forwardRef(Base)["$$typeof"]', undefined],
+        ['typeof memo(Base)', 'function'],
+        ['!memo(Base)', false],
+      ])('evaluates %s', (expression, expected) => {
+        expect(evaluate(`export const out = ${expression};`)).toBe(expected);
+      });
+
+      // The text parses here without parentheses, and what follows the call is
+      // the body of a function that never runs. In parentheses it would run on
+      // a function without the properties of a React component.
+      it.each([
+        ['memo(Base).type.name', '() => null.type.name'],
+        ['memo(Base)?.type.name', '() => null?.type.name'],
+        ['memo(Base)!.type.name', '() => null!.type.name'],
+        ['(memo(Base) as any).type', '(() => null as any).type'],
+        [
+          'forwardRef(Base).$$typeof.toString()',
+          '() => null.$$typeof.toString()',
+        ],
+        ['withHoc(Base).withConfig({})', '() => null.withConfig({})'],
+        ['connect(1)(Base).withConfig({})', '() => null.withConfig({})'],
+        [
+          'Object(withHoc(Base).withConfig({}))',
+          'Object(() => null.withConfig({}))',
+        ],
+        ['withHoc(Base).WrappedComponent', '() => null.WrappedComponent'],
+        ['memo(Base).type', '() => null.type'],
+        ['memo(Base).type === Base', '() => null.type === Base'],
+        ['memo(Base).$$typeof', '() => null.$$typeof'],
+        ['Boolean(memo(Base).$$typeof)', 'Boolean(() => null.$$typeof)'],
+        ['memo(Base).compare === null', '() => null.compare === null'],
+        [
+          'withHoc(Base).WrappedComponent !== undefined',
+          '() => null.WrappedComponent !== undefined',
+        ],
+        ['memo(Base) || Base', '() => null || Base'],
+        ['memo(Base) ? "a" : "b"', '() => null ? "a" : "b"'],
+        ['memo(Base)(1)', '() => null'],
+        ['new (memo(Base))()', 'new (() => null)()'],
+        ['<Props>memo(Base).type.name', '<Props>() => null.type.name'],
+      ])('keeps the text bare where it parses: %s', (expression, expected) => {
+        const prepared = prepare(`export const out = ${expression};`);
+
+        expect(prepared).toBe(`${header}\nexport const out = ${expected};`);
+        expect(() => emit(prepared)).not.toThrow();
+      });
+
+      it.each([
+        ['if (memo(Base).$$typeof) flag;', 'if (() => null.$$typeof) flag;'],
+        ['memo(Base).displayName = "a";', ';() => null.displayName = "a";'],
+      ])('keeps the text bare in a statement: %s', (statement, expected) => {
+        const prepared = prepare(statement);
+
+        expect(prepared).toBe(`${header}\n${expected}`);
+        expect(() => emit(prepared)).not.toThrow();
+      });
+
+      it.each([
+        ['flag && memo(Base).type', 'flag && (() => null).type'],
+        ['flag && memo(Base).bind(null)', 'flag && (() => null).bind(null)'],
+        ['flag && memo(Base)?.type', 'flag && (() => null)?.type'],
+        ['flag && memo(Base) as any', 'flag && (() => null) as any'],
+        ['flag === memo(Base)', 'flag === (() => null)'],
+        ['void memo(Base)', 'void (() => null)'],
+        ['++memo(Base).count', '++(() => null).count'],
+        ['await memo(Base)', 'await (() => null)'],
+        ['<React.FC>memo(Base)', '<React.FC>(() => null)'],
+        ['<FC<Props>>memo(Base)', '<FC<Props>>(() => null)'],
+        ['<any><Props>memo(Base)', '<any><Props>(() => null)'],
+        ['flag && <any>memo(Base)', 'flag && <any>(() => null)'],
+        ['class extends memo(Base) {}', 'class extends (() => null) {}'],
+        ['@withHoc(Base) class {}', '@(() => null) class {}'],
+      ])(
+        'writes parentheses where it does not parse: %s',
+        (expression, expected) => {
+          const prepared = prepare(`export const out = ${expression};`);
+
+          expect(prepared).toBe(`${header}\nexport const out = ${expected};`);
+          expect(() => emit(prepared)).not.toThrow();
+        }
+      );
+
+      it('does not run what follows the call after a type assertion', () => {
+        expect(prepare('const out = <any>memo(Base).type.name;')).toBe(
+          `${header}\nconst out = <any>() => null.type.name;`
+        );
+      });
+
+      it('keeps a class that extends the call valid', () => {
+        expect(
+          evaluate(
+            'export const out = typeof (() => { class A extends memo(Base) {} });'
+          )
+        ).toBe('function');
+      });
+
+      // Without the semicolon that the source leaves out, the replacement
+      // would call the function of the line above.
+      it.each([
+        ['a module', (body: string) => body],
+        ['a function', (body: string) => `(() => {\n${body}\n})()`],
+        ['a block', (body: string) => `{\n${body}\n}`],
+        [
+          'a static block',
+          (body: string) => `class A { static {\n${body}\n} }`,
+        ],
+        ['a case', (body: string) => `switch (1) { case 1:\n${body}\n}`],
+        ['a namespace', (body: string) => `namespace A {\n${body}\n}`],
+      ])('does not join the line above in %s', (_name, wrap) => {
+        const body = [
+          'const a = b',
+          "memo(Base).displayName = 'Base'",
+          'log.push(a === b)',
+        ].join('\n');
+
+        expect(
+          evaluate(
+            [
+              'const log: unknown[] = [];',
+              "const b = () => { log.push('called'); return {}; };",
+              wrap(body),
+              'export const out = log.join();',
+            ].join('\n')
+          )
+        ).toBe('true');
+      });
+
+      it.each([
+        "if (missing) memo(Base).a.b = 1; else log.push('kept');",
+        "if (flag) log.push('kept')\nelse memo(Base).a.b = 1",
+        "while (missing) memo(Base).a.b = 1\nlog.push('kept')",
+        "for (const key in {}) memo(Base).a.b = 1\nlog.push('kept')",
+        "do memo(Base).a = 1\nwhile (missing)\nlog.push('kept')",
+        "name: memo(Base).a = 1\nlog.push('kept')",
+      ])('stays the body of its statement: %s', (statement) => {
+        expect(
+          evaluate(
+            `const log: unknown[] = [];\n${statement}\nexport const out = log.join();`
+          )
+        ).toBe('kept');
+      });
+    });
+
     it('replaces class render components with null-returning functions', () => {
       const code = removeDangerousCodeWithOxc(
         'class Component { render() { return <div />; } }',

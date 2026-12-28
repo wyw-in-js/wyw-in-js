@@ -61,6 +61,55 @@ const isSoleStatementBody = (owner: Node, parent: Node | null): boolean => {
   }
 };
 
+// In a list of statements a parenthesis would call the value of a line above
+// that has no semicolon. The body of `if` or a loop is not in a list: there a
+// semicolon would end the statement.
+export const startsListedStatement = (
+  node: Node,
+  ancestors: Node[]
+): boolean => {
+  const index = ancestors.findLastIndex(
+    ({ type }) => type === 'ExpressionStatement'
+  );
+  const statement = ancestors[index];
+  return (
+    statement?.start === node.start &&
+    !isSoleStatementBody(statement, ancestors[index - 1])
+  );
+};
+
+// A bare arrow function takes what follows the call as its body, which never
+// runs, and builds rely on that. So the list is closed: it names the places
+// where a bare arrow function does not parse, and any other place keeps it.
+const ownersWithoutBareArrow = new Set<Node['type'] | undefined>([
+  'AwaitExpression',
+  'BinaryExpression',
+  'ClassDeclaration',
+  'ClassExpression',
+  'Decorator',
+  'LogicalExpression',
+  'TSTypeAssertion',
+  'UnaryExpression',
+  'UpdateExpression',
+]);
+
+export const needsParentheses = (node: Node, ancestors: Node[]): boolean => {
+  // The nodes that start where the call starts have it at their left end.
+  const ownerOf = ({ start }: Node) =>
+    ancestors.findLast((ancestor) => ancestor.start < start);
+  const owner = ownerOf(node);
+  const type = owner?.type === 'TSTypeAssertion' && owner.typeAnnotation;
+  // `<Name>() => null` parses: it is a generic arrow function.
+  const isGenericArrow =
+    type &&
+    (type.type === 'TSTypeReference'
+      ? type.typeName.type === 'Identifier' && !type.typeArguments
+      : type.type.endsWith('Keyword'));
+  return ownersWithoutBareArrow.has(
+    (isGenericArrow ? ownerOf(owner) : owner)?.type
+  );
+};
+
 // A TS enum member and `export =` have no statement of their own to remove:
 // their value becomes `undefined`, the way an exported binding keeps its name.
 const getReplaceableTypescriptValue = (node: Node): Node | null => {

@@ -40,8 +40,10 @@ import {
 } from './oxc/fileEdits';
 import {
   isControlStatement,
+  needsParentheses,
   removeEmptyControlStatements,
   removeOwner,
+  startsListedStatement,
   type ControlStatement,
 } from './oxcDangerousCodeOwners';
 import { isRefreshSignatureCall, unwrapRefreshed } from './oxcReactRefresh';
@@ -1264,7 +1266,9 @@ export const collectDangerousCodeReplacementsWithOxc = (
             start: node.start,
             end: node.end,
             kind: 'component',
-            value: '() => null',
+            value: `${startsListedStatement(node, ancestors) ? ';' : ''}${
+              needsParentheses(node, ancestors) ? '(() => null)' : '() => null'
+            }`,
           });
           return;
         }

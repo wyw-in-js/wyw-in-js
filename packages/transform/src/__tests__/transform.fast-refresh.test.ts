@@ -87,6 +87,49 @@ const source = dedent`
   \`;
 `;
 
+// A library for components that looks at the kinds of React components when it
+// is loaded, as `mobx-react-lite` does.
+const library = {
+  'node_modules/react/index.js': dedent`
+    exports.forwardRef = (render) => ({ $$typeof: 'ref', render });
+    exports.memo = (type) => ({ $$typeof: 'memo', type });
+    exports.useState = (value) => [value, () => {}];
+  `,
+  'node_modules/watch-library/index.mjs': dedent`
+    import { forwardRef } from 'react';
+    const refKind =
+      typeof forwardRef === "function" && forwardRef((props) => null)["$$typeof"];
+    export const watch = (component) => {
+      if (refKind && component["$$typeof"] === refKind) {
+        throw new Error('forwardRef is not supported');
+      }
+      return (props) => component(props);
+    };
+  `,
+};
+
+const watched = (before: string, component: string, after: string) => dedent`
+  import { useState } from 'react';
+  import { watch } from 'watch-library';
+  ${before}
+  export const Row = ${component};
+  export const gap = [4, 8].map((value) => value + 'px').join(' ');
+  ${after}
+`;
+const watchedFiles: Record<string, string> = {
+  'after React Fast Refresh': watched(
+    'var _s = $RefreshSig$();',
+    signed(
+      `watch(_c = ${signed('() => { _s(); useState(0); return null; }')})`
+    ),
+    `_c2 = Row;
+    var _c, _c2;
+    $RefreshReg$(_c, "Row$watch");
+    $RefreshReg$(_c2, "Row");`
+  ),
+  'as written': watched('', 'watch(() => { useState(0); return null; })', ''),
+};
+
 const resolveImport = async (what: string, importer: string) => {
   if (what === 'test-styled-processor') {
     return processorFile;
@@ -100,7 +143,8 @@ const run = (
   cache: TransformCacheCollection,
   file: string,
   code: string,
-  strategy: 'execute' | 'hybrid' | 'static' = 'static'
+  strategy: 'execute' | 'hybrid' | 'static' = 'static',
+  resolver = resolveImport
 ) =>
   transform(
     {
@@ -119,7 +163,7 @@ const run = (
       },
     },
     code,
-    resolveImport
+    resolver
   );
 
 describe('components after React Fast Refresh', () => {
@@ -220,6 +264,84 @@ describe('components after React Fast Refresh', () => {
         );
 
         expect(result.cssText).toContain('color:blue');
+      });
+    }
+  );
+
+  describe.each(['hybrid', 'execute'] as const)('%s', (strategy) => {
+    it.each(Object.keys(watchedFiles))(
+      'reads a value beside a component of a library that calls forwardRef inside an expression: %s',
+      async (name) => {
+        await withProject(
+          { ...library, 'row.js': watchedFiles[name] },
+          async (project) => {
+            const result = await run(
+              project,
+              new TransformCacheCollection(),
+              'list.js',
+              dedent`
+                import { styled } from 'test-styled-processor';
+                import { Row, gap } from './row.js';
+
+                export const List = styled(Row)\`
+                  margin: \${gap};
+                \`;
+              `,
+              strategy,
+              async (what, importer) =>
+                what === 'watch-library'
+                  ? project.path('node_modules/watch-library/index.mjs')
+                  : resolveImport(what, importer)
+            );
+
+            expect(result.cssText).toContain('margin:4px 8px');
+          }
+        );
+      }
+    );
+  });
+
+  describe.each(['hybrid', 'execute'] as const)(
+    'a property of a React component read beside the call: %s',
+    (strategy) => {
+      it.each([
+        [
+          'the name of the component',
+          'export const Inner = memo(Comp).type.name;',
+          'export const Outer = styled(Inner)`margin: ${gap}px;`;',
+        ],
+        [
+          'a comparison of the component',
+          'const same = memo(Comp).type === Comp;\nexport const Inner = same ? 4 : 8;',
+          "export const Outer = styled('div')`margin: ${Inner}px;`;",
+        ],
+      ])('%s', async (_name, inner, outerStyle) => {
+        await withProject(
+          {
+            ...library,
+            'inner.js': [
+              "import { memo } from 'react';",
+              'const Comp = () => null;',
+              inner,
+              'export const gap = [1, 2].map((value) => value * 2)[1];',
+            ].join('\n'),
+          },
+          async (project) => {
+            const result = await run(
+              project,
+              new TransformCacheCollection(),
+              'outer.js',
+              [
+                "import { styled } from 'test-styled-processor';",
+                "import { Inner, gap } from './inner.js';",
+                outerStyle,
+              ].join('\n'),
+              strategy
+            );
+
+            expect(result.cssText).toContain('margin:4px');
+          }
+        );
       });
     }
   );
