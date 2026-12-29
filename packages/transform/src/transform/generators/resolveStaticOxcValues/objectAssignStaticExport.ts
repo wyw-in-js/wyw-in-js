@@ -36,10 +36,6 @@ export function* resolveObjectAssignStaticExport(
   memo: StaticExportMemo,
   resolvers: StaticExportResolverContext
 ): SyncScenarioFor<StaticExportResult | null> {
-  const objectAssignAliases = objectAssignAliasExpressionsForTarget(
-    program,
-    target
-  );
   const objectAssignTarget = objectAssignTargetExpression(
     program,
     target.expression
@@ -48,6 +44,10 @@ export function* resolveObjectAssignStaticExport(
     return null;
   }
 
+  const objectAssignAliases = objectAssignAliasExpressionsForTarget(
+    program,
+    target
+  );
   if (objectAssignTarget.type === 'Identifier') {
     const importBinding = getOxcNamedImport(
       getOxcExportTable(program),

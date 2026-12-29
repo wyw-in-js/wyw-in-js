@@ -272,12 +272,8 @@ export const typeScriptEnumStaticExportValue = (
   program: Program,
   exportedName: string
 ): Record<string, number | string> | null => {
-  if (!isTypeScriptEnumOnlyModule(program)) {
-    return null;
-  }
-
   const localName = exportedLocalName(program, exportedName);
-  if (!localName) {
+  if (!localName || !isTypeScriptEnumOnlyModule(program)) {
     return null;
   }
 
