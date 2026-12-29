@@ -1,5 +1,20 @@
 # @wyw-in-js/transform
 
+## 2.10.0
+
+### Minor Changes
+
+- ed11831: Processors can set `static sourceOnly = true` to handle a call or tagged template without extracting or evaluating its arguments. Read the original module and the exact range from `this.astService.usage`, then use `usage.expression(text)` to build a replacement in the same language as the module. Calls in one file can share imports through `addNamedImport` and `addDefaultImport`.
+
+### Patch Changes
+
+- fda9246: Explain under Bun 1.4 too that a `.ts` config file must not use top-level await. The build stopped there with only a syntax error, such as "Unexpected identifier 'load'". Under Node.js the same happened for some forms, such as `export default { displayName: await load() }`.
+- 93bef2e: Styles that import constants from a file that exports many of them separately are processed faster when the constants are plain strings or numbers: `export const gap = 8`. This gives back part of the time that 2.9.1 added to styles that are evaluated at build time. The generated code and CSS are the same as before.
+- a35dd8d: Fix wrong CSS after an optional chain in a style. `` css`color: ${theme?.color}; margin: ${gap};` `` gave `margin` the value of `color`, without an error, and moved the values of every later style in the file. A template literal without values in a TypeScript file and self-closing JSX did the same, as a value of a style or as the argument of `styled()`. The values after one of the three, in that style and in the later styles of the file, change to what the source says; a `styled` component can also get a lost style function back.
+- Updated dependencies
+  - @wyw-in-js/processor-utils@2.10.0
+  - @wyw-in-js/shared@2.10.0
+
 ## 2.9.1
 
 ### Patch Changes
