@@ -306,6 +306,7 @@ export const createExpressionExtractor = ({
       staticValueCandidates: ctx.staticValueCandidates,
       staticValues: ctx.staticValues,
       ...(staticVarReadFallbacks.length > 0 ? { staticVarReadFallbacks } : {}),
+      usedNames: ctx.usedNames,
     };
   };
 };

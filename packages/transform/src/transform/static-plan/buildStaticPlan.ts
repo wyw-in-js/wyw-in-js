@@ -15,8 +15,8 @@ import type { IPreevalResult } from '../Entrypoint.types';
 import { getDisplayName } from '../../utils/applyOxcProcessors/displayName';
 import {
   addProcessorDeclaration,
+  collectProcessorSpans,
   collectProcessorUsages,
-  collectUsageExpressionSpans,
   getRootIdentifier,
   type ProcessorDeclarations,
 } from '../../utils/applyOxcProcessors/processorUsages';
@@ -42,6 +42,7 @@ export type StaticPlanProcessorImport = {
   local: string;
   // Where `local` is declared; without it, usages are matched by name only.
   localStart?: number;
+  processor?: DefinedProcessor[0];
   semantics?: DeclarativeProcessorSemantics | null;
   source: string;
 };
@@ -125,6 +126,7 @@ const discoverProcessorImports = ({
       imported: tagSource.imported,
       local,
       localStart: item.local.start,
+      processor: processor ?? undefined,
       semantics: normalizeDeclarativeProcessorSemantics(
         manifest?.semantics,
         manifest?.dir
@@ -159,7 +161,7 @@ const createDefinedProcessors = (
 
   processorImports.forEach((item) => {
     definedProcessors.set(item.local, [
-      PLAN_ONLY_PROCESSOR,
+      item.processor ?? PLAN_ONLY_PROCESSOR,
       {
         imported: item.imported,
         source: item.source,
@@ -213,7 +215,8 @@ const toProcessorUsagePlan = (
     kind: usage.kind,
     local: getUsageLocal(usage),
     source: usage.definedProcessor[1].source,
-    staticValueNames,
+    staticValueNames:
+      usage.definedProcessor[0].sourceOnly === true ? [] : staticValueNames,
   };
 };
 
@@ -249,7 +252,8 @@ export const buildStaticPlan = ({
     createDefinedProcessors(processorImports),
     createProcessorDeclarations(processorImports)
   );
-  const targetExpressionSpans = usages.flatMap(collectUsageExpressionSpans);
+  const { sourceOnlySpans, targetExpressionSpans } =
+    collectProcessorSpans(usages);
   const emptyExtraction = {
     code,
     dependencyNames: [],
@@ -264,7 +268,9 @@ export const buildStaticPlan = ({
         filename,
         true,
         targetExpressionSpans,
-        staticBindings
+        staticBindings,
+        sourceOnlySpans,
+        sourceOnlySpans
       );
     } catch {
       // The plan is a speculative optimization: expressions it cannot model

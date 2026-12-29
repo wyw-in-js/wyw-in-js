@@ -1,7 +1,11 @@
 import type { Program } from 'oxc-parser';
 
 import { keepStatementsSeparate } from '../oxc/statementSeparators';
-import { applyOxcEdits, mergeOxcRemovals } from '../oxc/fileEdits';
+import {
+  applyOxcEdits,
+  mergeOxcRemovals,
+  type OxcEditHistory,
+} from '../oxc/fileEdits';
 import { getOxcParserLanguage } from '../oxcParserLanguage';
 import {
   collectRemovableNamesFromStatements,
@@ -28,7 +32,8 @@ export const removeUnusedAfterReplacement = (
   initialRemovableNames: Set<string>,
   removableExpressionRefs: Set<string>,
   preserveSideEffectImportLocals: Set<string>,
-  preserveSideEffectImportOrderLocals: Set<string> = preserveSideEffectImportLocals
+  preserveSideEffectImportOrderLocals: Set<string> = preserveSideEffectImportLocals,
+  history?: OxcEditHistory
 ): string => {
   let current = code;
   let program: Program | null = null;
@@ -140,7 +145,8 @@ export const removeUnusedAfterReplacement = (
 
       const next = applyOxcEdits(
         current,
-        keepStatementsSeparate(current, program, removals)
+        keepStatementsSeparate(current, program, removals),
+        history
       );
       try {
         program = parseOxc(next, filename);
@@ -157,6 +163,7 @@ export const removeUnusedAfterReplacement = (
         );
         current = next;
       } catch {
+        history?.pop();
         pipelineCleanup.recordIteration(
           current,
           removals,

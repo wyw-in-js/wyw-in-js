@@ -2,7 +2,7 @@ import type { SourceLocation } from '@wyw-in-js/processor-utils';
 import type { Program } from 'oxc-parser';
 
 import { printOxcAstServiceImport, type AddedImport } from '../oxcAstService';
-import { createOxcFileEdits } from '../oxc/fileEdits';
+import { createOxcFileEdits, type OxcEditHistory } from '../oxc/fileEdits';
 import { parseOxcProgram } from '../oxc/parse';
 import {
   createOxcSourceLocation,
@@ -21,7 +21,8 @@ export const parseOxc = (code: string, filename: string): Program => {
 export const insertAddedImports = (
   code: string,
   filename: string,
-  addedImports: AddedImport[]
+  addedImports: AddedImport[],
+  history?: OxcEditHistory
 ): string => {
   if (addedImports.length === 0) {
     return code;
@@ -40,7 +41,7 @@ export const insertAddedImports = (
 
   return createOxcFileEdits(code, program)
     .insert('after-imports', importBlock, { ownLine: true })
-    .apply();
+    .apply(history);
 };
 
 export const getSourceLocation = (

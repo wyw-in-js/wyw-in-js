@@ -289,8 +289,9 @@ export const buildParams = (
     expressionValues,
     collapseQualifiedCallee
   );
-  if (!params) {
-    return null;
+  // Source-only usages have no slots in the shared expression value queue.
+  if (!params || usage.definedProcessor[0].sourceOnly === true) {
+    return params;
   }
 
   if (usage.kind === 'template') {

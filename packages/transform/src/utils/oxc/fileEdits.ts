@@ -11,6 +11,9 @@ export type OxcEdit = {
   value: string;
 };
 
+/** Each batch contains only edits that survived conflict resolution, in output order. */
+export type OxcEditHistory = (readonly OxcEdit[])[];
+
 export type OxcEditRange = Pick<OxcEdit, 'end' | 'start'>;
 
 /**
@@ -45,7 +48,7 @@ export type OxcInsertOptions = {
  */
 export type OxcFileEdits = {
   add(edits: readonly OxcEdit[]): OxcFileEdits;
-  apply(): string;
+  apply(history?: OxcEditHistory): string;
   applyInRange(range: OxcEditRange): string;
   insert(
     anchor: OxcEditAnchor,
@@ -159,9 +162,11 @@ const resolveEdits = (edits: readonly OxcEdit[]): OxcEdit[] => {
 const render = (
   source: string,
   edits: readonly OxcEdit[],
-  range: OxcEditRange
+  range: OxcEditRange,
+  history?: OxcEditHistory
 ): string => {
   const ordered = resolveEdits(edits);
+  history?.push(ordered);
   let cursor = range.start;
   let result = '';
   for (let idx = 0; idx < ordered.length; idx += 1) {
@@ -224,8 +229,10 @@ export const createOxcFileEdits = (
 
       return session;
     },
-    apply() {
-      return edits.length === 0 ? source : render(source, edits, fileRange);
+    apply(history) {
+      return edits.length === 0
+        ? source
+        : render(source, edits, fileRange, history);
     },
     applyInRange(range) {
       assertRange(range, fileRange);
@@ -296,8 +303,9 @@ export const mergeOxcRemovals = (edits: OxcEdit[]): OxcEdit[] => {
 /** Applies `edits` to `source` (see `OxcFileEdits` for conflict rules). */
 export const applyOxcEdits = (
   source: string,
-  edits: readonly OxcEdit[]
-): string => createOxcFileEdits(source).add(edits).apply();
+  edits: readonly OxcEdit[],
+  history?: OxcEditHistory
+): string => createOxcFileEdits(source).add(edits).apply(history);
 
 /**
  * Applies `edits` to `source` and returns the edited text of `range` only.

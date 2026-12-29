@@ -3,16 +3,18 @@ import type {
   Expression as ProcessorExpression,
   IFileContext,
   Params,
+  SourceLocation,
 } from '@wyw-in-js/processor-utils';
 import type { StrictOptions } from '@wyw-in-js/shared';
 import type { Expression, Node } from 'oxc-parser';
 
-import { createOxcAstService } from '../oxcAstService';
+import { createOxcAstService, type AllocateImportName } from '../oxcAstService';
 import type { OxcEdit } from '../oxc/fileEdits';
 import { buildOxcCodeFrameError } from '../oxc/sourceLocations';
 import { applyDeclarativeProcessorSemantics } from '../../processors/declarativeSemantics';
 import { getDisplayName } from './displayName';
 import { getRootIdentifier } from './processorUsages';
+import { parseOxcFragmentProgramCached } from '../parseOxc';
 import { getSourceLocation } from './shared';
 import type {
   CreatedProcessor,
@@ -24,14 +26,47 @@ let didWarnSkipSymbolMismatch = false;
 export const isReplacementPure = (replacement: ProcessorExpression): boolean =>
   replacement.type === 'CallExpression';
 
-// An object literal at the start of a statement or of the body of an arrow
-// function would be read as a block.
-const keepObjectLiteral = (
+const sourceExpression = (
+  text: string,
+  code: string,
+  location: SourceLocation
+) => {
+  // Keep the expression grouped, including when it ends in a line comment.
+  const wrapped = `(${text}\n)`;
+  const message = 'Expected a single replacement expression.';
+  let program;
+  try {
+    program = parseOxcFragmentProgramCached(
+      location.filename ?? 'unknown.js',
+      wrapped,
+      'module'
+    );
+  } catch (error) {
+    throw buildOxcCodeFrameError(code, location, `${message} ${String(error)}`);
+  }
+
+  // The text must not close and reopen the wrapper, e.g. `x) + (y`.
+  const [statement] = program.body;
+  if (
+    program.body.length !== 1 ||
+    statement?.type !== 'ExpressionStatement' ||
+    statement.expression.type !== 'ParenthesizedExpression'
+  ) {
+    throw buildOxcCodeFrameError(code, location, message);
+  }
+
+  return { code: wrapped, type: 'SourceExpression' };
+};
+
+// A leading object could be a block, and a leading parenthesis could call
+// the value on the previous line when that statement has no semicolon.
+const keepExpression = (
   replacementCode: string,
   { start, end }: Expression,
   ancestors: Node[]
 ): string => {
-  if (!replacementCode.startsWith('{')) {
+  const isObject = replacementCode.startsWith('{');
+  if (!isObject && !replacementCode.startsWith('(')) {
     return replacementCode;
   }
 
@@ -49,6 +84,7 @@ const keepObjectLiteral = (
   }
 
   if (
+    isObject &&
     ancestors.some(
       (node) =>
         node.type === 'ArrowFunctionExpression' && node.body.start === start
@@ -86,11 +122,30 @@ export const createProcessor = (
   idx: number,
   evaltimeLive: boolean,
   isReferenced: boolean,
-  usedNames: Set<string>,
+  allocateImportName: AllocateImportName,
   replacements: OxcEdit[]
 ): CreatedProcessor | null => {
   const [Processor, tagSource] = definedProcessor;
-  const astService = createOxcAstService(usedNames);
+  const service = createOxcAstService(allocateImportName);
+  const location = getSourceLocation(
+    target.start,
+    target.end,
+    loc,
+    fileContext.filename
+  );
+  const astService =
+    Processor.sourceOnly === true
+      ? {
+          ...service,
+          usage: {
+            source: code,
+            start: target.start,
+            end: target.end,
+            expression: (text: string) =>
+              sourceExpression(text, code, location),
+          },
+        }
+      : service;
 
   const replacer = (
     replacement:
@@ -100,7 +155,7 @@ export const createProcessor = (
   ) => {
     const next =
       typeof replacement === 'function' ? replacement(target) : replacement;
-    const replacementCode = keepObjectLiteral(
+    const replacementCode = keepExpression(
       expressionToCode(next),
       replacementTarget,
       ancestors
@@ -152,7 +207,7 @@ export const createProcessor = (
       params,
       tagSource,
       astService,
-      getSourceLocation(target.start, target.end, loc, fileContext.filename),
+      location,
       replacer,
       displayName,
       isReferenced,

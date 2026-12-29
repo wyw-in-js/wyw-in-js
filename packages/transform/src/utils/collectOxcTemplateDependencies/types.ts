@@ -160,6 +160,8 @@ export type TemplateExtractionResult = {
   staticValueCandidates: OxcStaticValueCandidate[];
   staticValues: OxcStaticValue[];
   staticVarReadFallbacks?: OxcStaticVarReadFallback[];
+  /** Source identifiers and any additional bindings allocated by extraction. */
+  usedNames?: Set<string>;
 };
 
 export type StaticBindings = Record<string, Record<string, unknown>>;

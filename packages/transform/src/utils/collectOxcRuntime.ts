@@ -44,15 +44,20 @@ export const collectOxcRuntime = (
       runtimeProcessorPlan
     )
   );
-  const normalizedCode = eventEmitter.perf('transform:collect:normalize', () =>
-    normalizeRuntimeCode(result.code, filename)
-  );
+  // Source replacements can contain significant whitespace (e.g. template
+  // literals). Keep their text and the offsets of the applied edits intact.
+  const normalizedCode = result.runtimeEdits
+    ? result.code
+    : eventEmitter.perf('transform:collect:normalize', () =>
+        normalizeRuntimeCode(result.code, filename)
+      );
   const map = eventEmitter.perf('transform:collect:sourceMap', () =>
     createComposedRuntimeSourceMap(
       normalizedCode,
       code,
       filename,
-      inputSourceMap
+      inputSourceMap,
+      result.runtimeEdits
     )
   );
 

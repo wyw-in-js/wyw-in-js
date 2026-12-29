@@ -39,6 +39,12 @@ export type TagSource = {
 export abstract class BaseProcessor {
   public static SKIP = Symbol('skip');
 
+  /**
+   * Opt out of argument extraction. The constructor receives only the callee.
+   * Read the original call or tagged template from `this.astService.usage`.
+   */
+  public declare static readonly sourceOnly?: boolean;
+
   public readonly artifacts: Artifact[] = [];
 
   public readonly className: string;
@@ -68,6 +74,7 @@ export abstract class BaseProcessor {
     public readonly isReferenced: boolean,
     protected readonly idx: number,
     protected readonly options: IOptions,
+    /** Shared by processors in the same pass over a module. */
     protected readonly context: IFileContext
   ) {
     validateParams(

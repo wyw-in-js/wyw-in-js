@@ -14,6 +14,7 @@ import type {
 } from '../collectOxcTemplateDependencies';
 import type { TemplateExtractionResult } from '../collectOxcTemplateDependencies/types';
 import type { OxcAstService } from '../oxcAstService';
+import type { OxcEditHistory } from '../oxc/fileEdits';
 import type { OxcLocationLookup } from '../oxc/sourceLocations';
 import type { ProcessorClass } from '../../processors/processorLookup';
 import type { DeclarativeProcessorSemantics } from '../../processors/declarativeSemantics';
@@ -54,6 +55,7 @@ export type ApplyOxcProcessorsResult = {
   processors: BaseProcessor[];
   pureCallHints: OxcPureCallHint[];
   runtimeProcessorPlan?: OxcProcessorAnalysisPlan;
+  runtimeEdits?: OxcEditHistory;
   staticPlanFacts: StaticPlanFacts;
   staticValueCandidates: OxcStaticValueCandidate[];
   staticValues: OxcStaticValue[];
