@@ -251,11 +251,8 @@ export const buildStaticPlan = ({
     createDefinedProcessors(processorImports),
     createProcessorDeclarations(processorImports)
   );
-  const { sourceOnlySpans, targetExpressionSpans } = collectProcessorSpans(
-    usages,
-    code,
-    filename
-  );
+  const { assertCanExtract, sourceOnlySpans, targetExpressionSpans } =
+    collectProcessorSpans(usages, code, filename);
   const emptyExtraction = {
     code,
     dependencyNames: [],
@@ -272,7 +269,9 @@ export const buildStaticPlan = ({
         targetExpressionSpans,
         staticBindings,
         sourceOnlySpans,
-        sourceOnlySpans
+        sourceOnlySpans,
+        undefined,
+        assertCanExtract
       );
     } catch {
       // The plan is a speculative optimization: expressions it cannot model

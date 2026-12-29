@@ -284,6 +284,7 @@ const addHoistedDeclaration = (
     ...(binding.declarator.init ? [binding.declarator.init] : []),
     ...collectOxcPatternRuntimeExpressions(binding.declarator.id),
   ];
+  ctx.assertCanExtract?.(binding.declarator);
   hoistSources.forEach((source) => {
     getReferences(source, ctx.bindingIndex).forEach(
       ({ binding: dependency }) => {
@@ -701,6 +702,9 @@ const extractExpression = (
       guardedHazards
     );
 
+    if (!binding.isRoot && binding.declarator) {
+      ctx.assertCanExtract?.(binding.declarator);
+    }
     const init = binding.declarator?.init;
     // Processor-managed bindings (`const x = css```, or object literals
     // containing processor tags) carry values that only become known after
@@ -872,7 +876,8 @@ export const collectOxcExpressionDependencies = (
   staticBindings?: StaticBindings,
   processorManagedExpressionSpans: ExpressionSpan[] = [],
   removedExpressionSpans: ExpressionSpan[] = [],
-  strategy?: EvalStrategy
+  strategy?: EvalStrategy,
+  assertCanExtract?: ExtractionContext['assertCanExtract']
 ): TemplateExtractionResult => {
   const program = parseOxc(code, filename);
   const analysis = analyzeProgram(program, {
@@ -894,7 +899,8 @@ export const collectOxcExpressionDependencies = (
     staticBindings,
     processorManagedExpressionSpans,
     false,
-    strategy
+    strategy,
+    assertCanExtract
   );
 };
 
@@ -903,7 +909,8 @@ export const collectOxcExpressionDependenciesForEvalFallback = (
   filename: string,
   targetExpressionSpans?: ExpressionSpan[],
   processorManagedExpressionSpans: ExpressionSpan[] = [],
-  removedExpressionSpans: ExpressionSpan[] = []
+  removedExpressionSpans: ExpressionSpan[] = [],
+  assertCanExtract?: ExtractionContext['assertCanExtract']
 ): TemplateExtractionResult => {
   const program = parseOxc(code, filename);
   const analysis = analyzeProgram(program, {
@@ -923,7 +930,9 @@ export const collectOxcExpressionDependenciesForEvalFallback = (
     analysis.targetExpressions,
     undefined,
     processorManagedExpressionSpans,
-    true
+    true,
+    undefined,
+    assertCanExtract
   );
 
   return {

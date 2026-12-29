@@ -276,6 +276,7 @@ export const applyOxcProcessors = (
   }
 
   const {
+    assertCanExtract,
     processorManagedExpressionSpans,
     sourceOnlySpans,
     targetExpressionSpans,
@@ -296,7 +297,8 @@ export const applyOxcProcessors = (
         options.staticBindings,
         processorManagedExpressionSpans,
         ignoredTrees,
-        getEvalStrategy(options)
+        getEvalStrategy(options),
+        assertCanExtract
       );
     } catch (error) {
       if (!(error instanceof OxcSnapshotWriteUnsupportedError)) {
@@ -308,7 +310,8 @@ export const applyOxcProcessors = (
         filename,
         targetExpressionSpans,
         processorManagedExpressionSpans,
-        ignoredTrees
+        ignoredTrees,
+        assertCanExtract
       );
     }
   };

@@ -398,6 +398,18 @@ export const collectProcessorSpans = (
   const sourceOnlySpans: ExpressionSpan[] = [];
   const targetExpressionSpans: ExpressionSpan[] = [];
   let outerEnd = 0;
+  const rejectSourceOnly = (span: ExpressionSpan): never => {
+    throw buildOxcCodeFrameError(
+      code,
+      createOxcSourceLocation(
+        span.start,
+        span.end,
+        createOxcLocationLookup(code),
+        filename
+      ),
+      'A source-only processor cannot be copied into an evaluated processor argument or interpolation.'
+    );
+  };
 
   usages.forEach((usage) => {
     const span = expressionSpan(usage.target);
@@ -406,16 +418,7 @@ export const collectProcessorSpans = (
       // Extraction would copy this call into the enclosing processor's
       // evaluation helper before its own replacement can take effect.
       if (span.start < outerEnd) {
-        throw buildOxcCodeFrameError(
-          code,
-          createOxcSourceLocation(
-            span.start,
-            span.end,
-            createOxcLocationLookup(code),
-            filename
-          ),
-          'A source-only processor cannot be nested inside an evaluated processor argument or interpolation.'
-        );
+        rejectSourceOnly(span);
       }
       // The entire subtree is input to the processor. Even a nested call
       // cannot mutate values read by a later interpolation during evaluation.
@@ -426,7 +429,17 @@ export const collectProcessorSpans = (
     }
   });
 
+  // Local bindings can also pull source-only calls into evaluation through
+  // hoisted declarations or snapshots, without syntactic nesting.
+  const assertCanExtract = ({ start, end }: ExpressionSpan): void => {
+    const call = sourceOnlySpans.find(
+      (span) => start <= span.start && span.end <= end
+    );
+    if (call) rejectSourceOnly(call);
+  };
+
   return {
+    assertCanExtract: sourceOnlySpans.length ? assertCanExtract : undefined,
     processorManagedExpressionSpans,
     sourceOnlySpans,
     targetExpressionSpans,

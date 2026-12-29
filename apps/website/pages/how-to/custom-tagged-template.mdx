@@ -141,7 +141,8 @@ Use `BaseProcessor` with `static sourceOnly = true` when a call contains syntax 
 closure over a function parameter. The constructor receives only the callee. WyW leaves the arguments and any
 nested processor syntax inside the call to your processor. This also works for direct tagged templates.
 Other processors in the module can still evaluate their own inputs. Keep source-only calls outside another
-processor's evaluated arguments and interpolations. WyW reports such nesting at the inner call before evaluation.
+processor's evaluated arguments and interpolations. WyW reports an error if evaluation would copy a source-only
+call into a helper, including through a local variable.
 
 `this.astService.usage.source` is the module text passed to WyW. To work with TypeScript annotations, run the
 transform before another tool strips them. The original call is `source.slice(start, end)` with zero-based UTF-16

@@ -27,15 +27,32 @@ const sourceExpression = (
   text: string,
   code: string,
   location: SourceLocation,
-  ancestors: Node[]
+  { ancestors, target }: ProcessorUsage
 ) => {
   // Keep the expression grouped, including when it ends in a line comment.
   const wrapped = `(${text}\n)`;
-  // Parse only the fragment, but preserve whether await and yield are legal.
-  const fn = ancestors.findLast(isOxcFunctionLike);
-  const fragment = fn
-    ? `${fn.async ? 'async ' : ''}function${
-        'generator' in fn && fn.generator ? '*' : ''
+  // Only a function body inherits its async/generator grammar. Parameters,
+  // class field initializers and static blocks cannot await or yield.
+  const context = ancestors.findLast(
+    (node) =>
+      isOxcFunctionLike(node) ||
+      node.type === 'StaticBlock' ||
+      ((node.type === 'PropertyDefinition' ||
+        node.type === 'AccessorProperty') &&
+        node.value &&
+        node.value.start <= target.start &&
+        target.end <= node.value.end)
+  );
+  const fn =
+    context &&
+    isOxcFunctionLike(context) &&
+    context.body &&
+    context.body.start <= target.start
+      ? context
+      : null;
+  const fragment = context
+    ? `${fn?.async ? 'async ' : ''}function${
+        fn && 'generator' in fn && fn.generator ? '*' : ''
       } check(){ return ${wrapped}; }`
     : wrapped;
   const message = 'Expected a single replacement expression.';
@@ -53,7 +70,7 @@ const sourceExpression = (
   // The text must not close and reopen the wrapper, e.g. `x) + (y`.
   const [statement] = program.body;
   let expression;
-  if (fn && statement?.type === 'FunctionDeclaration') {
+  if (context && statement?.type === 'FunctionDeclaration') {
     const body = statement.body?.body;
     if (body?.length === 1 && body[0]?.type === 'ReturnStatement') {
       expression = body[0].argument;
@@ -152,7 +169,7 @@ export const createProcessor = (
           start: target.start,
           end: target.end,
           expression: (text: string) =>
-            sourceExpression(text, code, location, ancestors),
+            sourceExpression(text, code, location, usage),
         },
       }
     : service;

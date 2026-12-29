@@ -36,7 +36,8 @@ const compile = (
             if (source === 'styles' && tag === 'css') {
               return join(__dirname, '__fixtures__', 'test-css-processor.js');
             }
-            return source === 'author'
+            return source === 'author' ||
+              (source === './__fixtures__/foo.js' && tag === 'foo3')
               ? join(__dirname, '__fixtures__', 'test-source-only-processor.js')
               : null;
           },
@@ -44,7 +45,8 @@ const compile = (
       },
     },
     code,
-    async () => null
+    async (source) =>
+      source === './__fixtures__/foo.js' ? join(__dirname, source) : null
   );
 
 const position = (code: string, token: string) => {
@@ -200,6 +202,53 @@ export async function read() { return emit("await run()"); }
 export function* values() { return emit("yield 1"); }`);
     expect(valid.code).toContain('(await run()');
     expect(valid.code).toContain('(yield 1');
+  });
+
+  describe.each(['execute', 'hybrid', 'static'] as const)(
+    'local dependencies with %s',
+    (strategy) => {
+      it.each([
+        ['const v = capture(boom());', "v || 'green'"],
+        ['const x = capture(boom()); const v = x;', "v || 'green'"],
+        ['const { x = capture(boom()) } = {}; const v = x;', "v + ''"],
+        ['let v = ""; v = capture(boom());', "v + ''"],
+      ])(
+        'does not copy source-only syntax into evaluation via %s',
+        async (declarations, expression) => {
+          const source = `import { foo3 as capture } from './__fixtures__/foo.js';
+import { css } from 'styles';
+function boom() { throw new Error('executed a source-only argument'); }
+export function get() {
+  ${declarations}
+  return css\`color: \${${expression}};\`;
+}`;
+          await expect(compile(source, { strategy })).rejects.toThrow(
+            /example\.ts: .*source-only.*evaluated[\s\S]*> 5 \| [\s\S]*\^{15}/
+          );
+        }
+      );
+    }
+  );
+
+  it('respects async bodies nested in class fields and parameters', async () => {
+    const result = await compile(`import { emit } from 'author';
+export class Example { read = async () => emit("await run()"); }
+export function read(x = async () => emit("await run()")) { return x; }`);
+    expect(result.code.match(/\(await run\(\)/g)).toHaveLength(2);
+  });
+
+  it.each([
+    'class Example { field = emit("await run()"); }',
+    'class Example { static { emit("await run()"); } }',
+    'async function read(x = emit("await run()")) {}',
+    'function* values(x = emit("yield 1")) {}',
+    'const read = async (x = emit("await run()")) => x;',
+  ])('checks the replacement context in %s', async (declaration) => {
+    await expect(
+      compile(`import { emit } from 'author';\nexport ${declaration}`)
+    ).rejects.toThrow(
+      /example\.ts: .*replacement expression[\s\S]*> 2 \| export /
+    );
   });
 
   it.each(['\r', '\r\n', '\u2028', '\u2029'])(

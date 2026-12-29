@@ -100,7 +100,8 @@ export const createExpressionExtractor = ({
     staticBindings?: StaticBindings,
     processorManagedExpressionSpans: ExpressionSpan[] = [],
     allowSnapshotWriteFallback = false,
-    strategy: EvalStrategy = DEFAULT_EVAL_STRATEGY
+    strategy: EvalStrategy = DEFAULT_EVAL_STRATEGY,
+    assertCanExtract?: ExtractionContext['assertCanExtract']
   ): TemplateExtractionResult => {
     if (expressions.length === 0) {
       return {
@@ -116,6 +117,7 @@ export const createExpressionExtractor = ({
 
     const insertionPoints = getInsertionPoints(program, expressions);
     const ctx: ExtractionContext = {
+      assertCanExtract,
       bindingIndex: analysis.bindingIndex,
       callableMutationHints: createCallableMutationHintsReader(program),
       code,
