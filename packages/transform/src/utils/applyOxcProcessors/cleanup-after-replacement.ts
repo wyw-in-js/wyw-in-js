@@ -54,7 +54,10 @@ export const removeUnusedAfterReplacement = (
         program,
         preserveSideEffectImportLocals
       );
-      const statements = collectTopLevelStatementInfos(program);
+      const statements = collectTopLevelStatementInfos(
+        program,
+        initialRemovableNames
+      );
       const removableNames = collectRemovableNamesFromStatements(
         statements,
         cumulativeRemovableNames

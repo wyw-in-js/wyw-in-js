@@ -279,7 +279,7 @@ export const applyOxcProcessors = (
     processorManagedExpressionSpans,
     sourceOnlySpans,
     targetExpressionSpans,
-  } = collectProcessorSpans(processorUsages);
+  } = collectProcessorSpans(processorUsages, workingCode, filename);
   const {
     removedSpans: evaltimeRemovedSpans,
     replacements: evaltimeCodeReplacements,
@@ -340,8 +340,10 @@ export const applyOxcProcessors = (
   const loc = createOxcLocationLookup(workingCode);
   const usedNames =
     reusablePlan?.usedNames ??
-    extracted.usedNames ??
-    eventEmitter.perf(perfLabel('usedNames'), () => collectUsedNames(program));
+    eventEmitter.perf(
+      perfLabel('usedNames'),
+      () => extracted.usedNames ?? collectUsedNames(program)
+    );
   // Share names within a pass, never the reservations of a previous pass.
   const allocateImportName = createImportNameAllocator(usedNames);
   const addedImports: AddedImport[] = [];
@@ -377,19 +379,15 @@ export const applyOxcProcessors = (
         workingCode,
         loc,
         filename,
-        templateExpressionValues,
-        usage.collapseQualifiedCallee
+        templateExpressionValues
       );
       if (!params) {
         return;
       }
 
       const created = createProcessor(
-        usage.definedProcessor,
+        usage,
         params,
-        usage.target,
-        usage.replacementTarget,
-        usage.ancestors,
         fileContext,
         options,
         workingCode,

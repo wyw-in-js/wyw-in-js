@@ -215,8 +215,7 @@ const toProcessorUsagePlan = (
     kind: usage.kind,
     local: getUsageLocal(usage),
     source: usage.definedProcessor[1].source,
-    staticValueNames:
-      usage.definedProcessor[0].sourceOnly === true ? [] : staticValueNames,
+    staticValueNames: usage.sourceOnly ? [] : staticValueNames,
   };
 };
 
@@ -252,8 +251,11 @@ export const buildStaticPlan = ({
     createDefinedProcessors(processorImports),
     createProcessorDeclarations(processorImports)
   );
-  const { sourceOnlySpans, targetExpressionSpans } =
-    collectProcessorSpans(usages);
+  const { sourceOnlySpans, targetExpressionSpans } = collectProcessorSpans(
+    usages,
+    code,
+    filename
+  );
   const emptyExtraction = {
     code,
     dependencyNames: [],

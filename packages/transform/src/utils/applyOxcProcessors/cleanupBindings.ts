@@ -2,6 +2,8 @@
 
 import type { Node, Program } from 'oxc-parser';
 
+import { resolveBindingInIndex } from '../collectOxcTemplateDependencies/bindingResolution';
+import { getProgramBindingIndex } from '../collectOxcTemplateDependencies/scopeAnalysis';
 import { isNotNull } from '../isNotNull';
 import { getOxcNodeChildren, isOxcNode, walkOxc } from '../oxc/ast';
 import type { AnyNode, TopLevelStatementInfo } from './types';
@@ -85,7 +87,10 @@ export const isNodeReference = (node: Node, parent: Node | null): boolean => {
   return false;
 };
 
-export const collectReferencedNames = (root: Node): Set<string> => {
+const collectReferencedNames = (
+  root: Node,
+  shadowsImport: (name: string, start: number) => boolean
+): Set<string> => {
   const names = new Set<string>();
 
   const walk = (node: Node, parent: Node | null = null): void => {
@@ -96,7 +101,8 @@ export const collectReferencedNames = (root: Node): Set<string> => {
     if (
       isNodeReference(node, parent) &&
       'name' in node &&
-      typeof node.name === 'string'
+      typeof node.name === 'string' &&
+      !shadowsImport(node.name, node.start)
     ) {
       names.add(node.name);
     }
@@ -218,13 +224,33 @@ export const collectTopLevelBindings = (statement: Node): Set<string> => {
 };
 
 export const collectTopLevelStatementInfos = (
-  program: Program
-): TopLevelStatementInfo[] =>
-  program.body.map((statement) => ({
+  program: Program,
+  removableNames: ReadonlySet<string>
+): TopLevelStatementInfo[] => {
+  // A local parameter with the same spelling as a replaced tag does not
+  // keep its import alive. Resolve only surviving references to candidates.
+  const shadowsImport = (name: string, start: number) => {
+    if (!removableNames.has(name)) return false;
+    const index = getProgramBindingIndex(program);
+    const bindings = index.bindingsByName.get(name);
+    if (
+      !bindings ||
+      bindings.length < 2 ||
+      !bindings.some((b) => b.kind === 'import')
+    ) {
+      return false;
+    }
+
+    const binding = resolveBindingInIndex(index, name, start);
+    return binding !== undefined && binding.kind !== 'import';
+  };
+
+  return program.body.map((statement) => ({
     bindings: collectTopLevelBindings(statement),
     node: statement,
-    references: collectReferencedNames(statement),
+    references: collectReferencedNames(statement, shadowsImport),
   }));
+};
 
 export const collectTopLevelBindingsFromStatements = (
   statements: TopLevelStatementInfo[]

@@ -68,25 +68,20 @@ export type OxcIdentifier = Expression & {
   type: 'Identifier';
 };
 
-export type ProcessorUsage =
-  | {
-      ancestors: Node[];
-      callee: Expression;
-      collapseQualifiedCallee: boolean;
-      definedProcessor: DefinedProcessor;
-      kind: 'call';
-      replacementTarget: Expression;
-      target: CallExpression;
-    }
-  | {
-      ancestors: Node[];
-      callee: Expression;
-      collapseQualifiedCallee: boolean;
-      definedProcessor: DefinedProcessor;
-      kind: 'template';
-      replacementTarget: Expression;
-      target: TaggedTemplateExpression;
-    };
+export type ResolvedProcessor = {
+  collapseQualifiedCallee: boolean;
+  definedProcessor: DefinedProcessor;
+  sourceOnly: boolean;
+};
+
+export type ProcessorUsage = ResolvedProcessor & {
+  ancestors: Node[];
+  callee: Expression;
+  replacementTarget: Expression;
+} & (
+    | { kind: 'call'; target: CallExpression }
+    | { kind: 'template'; target: TaggedTemplateExpression }
+  );
 
 export type ExpressionSpan = {
   end: number;

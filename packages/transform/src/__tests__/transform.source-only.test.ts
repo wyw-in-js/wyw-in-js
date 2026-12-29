@@ -50,7 +50,7 @@ const compile = (
 const position = (code: string, token: string) => {
   const offset = code.indexOf(token);
   if (offset === -1) throw new Error(`Missing ${token} in ${code}`);
-  const lines = code.slice(0, offset).split('\n');
+  const lines = code.slice(0, offset).split(/\r\n|[\r\n\u2028\u2029]/);
   return { column: lines.at(-1)!.length, line: lines.length };
 };
 
@@ -165,7 +165,61 @@ export const untouched = (capture: (v: number) => string) => capture(3);`);
     expect(result.code).toContain('(log(), "capture(1)").toUpperCase()');
     expect(result.code).toContain('"capture(2)".trim()');
     expect(result.code).toContain('=> capture(3)');
+    expect(result.code).not.toContain('author');
   });
+
+  it('keeps a genuine use of the original binding alongside a shadowed alias', async () => {
+    const result = await compile(`import { capture as make } from 'author';
+export const run = make(1);
+export const local = (make: () => string) => make();
+export const factory = make;`);
+    expect(result.code).toContain(`import { capture as make } from 'author';`);
+    expect(result.code).toContain('factory = make;');
+  });
+
+  it.each(['hybrid', 'execute', 'static'] as const)(
+    'rejects a source-only call inside an evaluated interpolation before extraction (%s)',
+    async (strategy) => {
+      const source = `import { capture } from 'author';
+import { css } from 'styles';
+export const style = css\`color: \${capture(boom()) || 'green'};\`;`;
+      await expect(compile(source, { strategy })).rejects.toThrow(
+        /example\.ts: .*source-only.*evaluated[\s\S]*> 3 \| export const style[\s\S]*\^{15}/
+      );
+    }
+  );
+
+  it('checks a replacement in the enclosing function context', async () => {
+    const code = `import { emit } from 'author';
+export function read() { return emit("await run()"); }`;
+    await expect(compile(code)).rejects.toThrow(
+      /example\.ts: .*replacement expression[\s\S]*> 2 \| export function read/
+    );
+    const valid = await compile(`import { emit } from 'author';
+export async function read() { return emit("await run()"); }
+export function* values() { return emit("yield 1"); }`);
+    expect(valid.code).toContain('(await run()');
+    expect(valid.code).toContain('(yield 1');
+  });
+
+  it.each(['\r', '\r\n', '\u2028', '\u2029'])(
+    'keeps diagnostics and mappings on ECMAScript lines separated by %j',
+    async (newline) => {
+      const source = [
+        "import { report } from 'author';",
+        'export const x = report(1);',
+        'export const tail = 2;',
+      ].join(newline);
+      const { code, diagnostics, sourceMap } = await compile(source);
+      expect(diagnostics?.[0]?.start).toMatchObject(
+        position(source, 'report(')
+      );
+      const map = new TraceMap(JSON.stringify(sourceMap));
+      expect(originalPositionFor(map, position(code, 'tail'))).toMatchObject(
+        position(source, 'tail')
+      );
+    }
+  );
 
   it('keeps a generated expression separate from the preceding statement', async () => {
     const result = await compile(`import { emit } from 'author';

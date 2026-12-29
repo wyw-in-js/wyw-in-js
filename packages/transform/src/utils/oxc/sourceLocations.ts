@@ -2,10 +2,21 @@ import type { SourceLocation } from '@wyw-in-js/shared';
 
 export type OxcLocationLookup = (offset: number) => SourceLocation['start'];
 
+// For CRLF, advance the line only at the end of the pair.
+export const isLineBreakEnd = (code: string, offset: number): boolean => {
+  const char = code[offset];
+  return (
+    char === '\n' ||
+    (char === '\r' && code[offset + 1] !== '\n') ||
+    char === '\u2028' ||
+    char === '\u2029'
+  );
+};
+
 export const createOxcLocationLookup = (code: string): OxcLocationLookup => {
   const lineStarts = [0];
   for (let idx = 0; idx < code.length; idx += 1) {
-    if (code[idx] === '\n') {
+    if (isLineBreakEnd(code, idx)) {
       lineStarts.push(idx + 1);
     }
   }
@@ -57,7 +68,7 @@ export const buildOxcCodeFrameError = (
   location: SourceLocation,
   message: string
 ): Error => {
-  const lines = code.split('\n');
+  const lines = code.split(/\r\n|[\r\n\u2028\u2029]/);
   const startLine = location.start.line;
   const endLine = location.end.line;
   const frameStart = Math.max(1, startLine - 2);

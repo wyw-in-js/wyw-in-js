@@ -10,17 +10,14 @@ import type { Expression, Node } from 'oxc-parser';
 
 import { createOxcAstService, type AllocateImportName } from '../oxcAstService';
 import type { OxcEdit } from '../oxc/fileEdits';
+import { isOxcFunctionLike } from '../oxc/runtimeSemantics';
 import { buildOxcCodeFrameError } from '../oxc/sourceLocations';
 import { applyDeclarativeProcessorSemantics } from '../../processors/declarativeSemantics';
 import { getDisplayName } from './displayName';
 import { getRootIdentifier } from './processorUsages';
 import { parseOxcFragmentProgramCached } from '../parseOxc';
 import { getSourceLocation } from './shared';
-import type {
-  CreatedProcessor,
-  DefinedProcessor,
-  LocationLookup,
-} from './types';
+import type { CreatedProcessor, LocationLookup, ProcessorUsage } from './types';
 
 let didWarnSkipSymbolMismatch = false;
 export const isReplacementPure = (replacement: ProcessorExpression): boolean =>
@@ -29,16 +26,24 @@ export const isReplacementPure = (replacement: ProcessorExpression): boolean =>
 const sourceExpression = (
   text: string,
   code: string,
-  location: SourceLocation
+  location: SourceLocation,
+  ancestors: Node[]
 ) => {
   // Keep the expression grouped, including when it ends in a line comment.
   const wrapped = `(${text}\n)`;
+  // Parse only the fragment, but preserve whether await and yield are legal.
+  const fn = ancestors.findLast(isOxcFunctionLike);
+  const fragment = fn
+    ? `${fn.async ? 'async ' : ''}function${
+        'generator' in fn && fn.generator ? '*' : ''
+      } check(){ return ${wrapped}; }`
+    : wrapped;
   const message = 'Expected a single replacement expression.';
   let program;
   try {
     program = parseOxcFragmentProgramCached(
       location.filename ?? 'unknown.js',
-      wrapped,
+      fragment,
       'module'
     );
   } catch (error) {
@@ -47,15 +52,23 @@ const sourceExpression = (
 
   // The text must not close and reopen the wrapper, e.g. `x) + (y`.
   const [statement] = program.body;
+  let expression;
+  if (fn && statement?.type === 'FunctionDeclaration') {
+    const body = statement.body?.body;
+    if (body?.length === 1 && body[0]?.type === 'ReturnStatement') {
+      expression = body[0].argument;
+    }
+  } else if (statement?.type === 'ExpressionStatement') {
+    expression = statement.expression;
+  }
   if (
     program.body.length !== 1 ||
-    statement?.type !== 'ExpressionStatement' ||
-    statement.expression.type !== 'ParenthesizedExpression'
+    expression?.type !== 'ParenthesizedExpression'
   ) {
     throw buildOxcCodeFrameError(code, location, message);
   }
 
-  return { code: wrapped, type: 'SourceExpression' };
+  return { code: wrapped, type: 'SourceExpression' } as const;
 };
 
 // A leading object could be a block, and a leading parenthesis could call
@@ -103,11 +116,8 @@ const keepExpression = (
 };
 
 export const createProcessor = (
-  definedProcessor: DefinedProcessor,
+  usage: ProcessorUsage,
   params: Params,
-  target: Expression,
-  replacementTarget: Expression,
-  ancestors: Node[],
   fileContext: IFileContext,
   options: Pick<
     StrictOptions,
@@ -125,6 +135,7 @@ export const createProcessor = (
   allocateImportName: AllocateImportName,
   replacements: OxcEdit[]
 ): CreatedProcessor | null => {
+  const { ancestors, definedProcessor, replacementTarget, target } = usage;
   const [Processor, tagSource] = definedProcessor;
   const service = createOxcAstService(allocateImportName);
   const location = getSourceLocation(
@@ -133,19 +144,18 @@ export const createProcessor = (
     loc,
     fileContext.filename
   );
-  const astService =
-    Processor.sourceOnly === true
-      ? {
-          ...service,
-          usage: {
-            source: code,
-            start: target.start,
-            end: target.end,
-            expression: (text: string) =>
-              sourceExpression(text, code, location),
-          },
-        }
-      : service;
+  const astService = usage.sourceOnly
+    ? {
+        ...service,
+        usage: {
+          source: code,
+          start: target.start,
+          end: target.end,
+          expression: (text: string) =>
+            sourceExpression(text, code, location, ancestors),
+        },
+      }
+    : service;
 
   const replacer = (
     replacement:

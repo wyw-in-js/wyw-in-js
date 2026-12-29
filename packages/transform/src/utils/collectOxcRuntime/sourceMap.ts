@@ -3,7 +3,10 @@ import { createRequire } from 'node:module';
 import { SourceMapGenerator, type RawSourceMap } from 'source-map';
 
 import type { OxcEdit, OxcEditHistory } from '../oxc/fileEdits';
-import { createOxcLocationLookup } from '../oxc/sourceLocations';
+import {
+  createOxcLocationLookup,
+  isLineBreakEnd,
+} from '../oxc/sourceLocations';
 
 type RemappingFn = (
   input: RawSourceMap | RawSourceMap[],
@@ -51,7 +54,7 @@ const createEditedSourceMap = (
   let previous = -1;
 
   for (let i = 0; i < generatedCode.length; i += 1) {
-    if (generatedCode[i] === '\n') {
+    if (isLineBreakEnd(generatedCode, i)) {
       line += 1;
       column = 0;
     } else {
