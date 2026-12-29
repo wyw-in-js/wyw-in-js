@@ -262,17 +262,14 @@ export const buildStaticPlan = ({
   };
   const extractPlannedSpans = () => {
     try {
-      return collectOxcExpressionDependencies(
-        code,
-        filename,
-        true,
-        targetExpressionSpans,
+      return collectOxcExpressionDependencies(code, filename, {
+        assertCanExtract,
+        evaluate: true,
+        ignoredTreeSpans: sourceOnlySpans,
+        processorManagedExpressionSpans: sourceOnlySpans,
         staticBindings,
-        sourceOnlySpans,
-        sourceOnlySpans,
-        undefined,
-        assertCanExtract
-      );
+        targetExpressionSpans,
+      });
     } catch {
       // The plan is a speculative optimization: expressions it cannot model
       // (e.g. processor call arguments that reference function parameters)

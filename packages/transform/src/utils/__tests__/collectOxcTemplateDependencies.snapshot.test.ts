@@ -355,12 +355,10 @@ describe('collectOxcTemplateDependencies local snapshot replay', () => {
       ['prefix update', '++width'],
       ['object destructuring assignment', '({ width } = { width: 2 })'],
       ['array destructuring assignment', '[width] = [2]'],
-    ].flatMap(([operation, expression]) =>
-      [
-        ['disabled', false],
-        ['enabled', true],
-      ].map(([mode, evaluate]) => [operation, mode, expression, evaluate])
-    )
+    ].flatMap(([operation, expression]) => [
+      [operation, 'disabled', expression, false] as const,
+      [operation, 'enabled', expression, true] as const,
+    ])
   )(
     'fails closed for a snapshot-local %s when evaluation is %s',
     (_operation, _mode, expression, evaluate) => {
@@ -394,12 +392,10 @@ describe('collectOxcTemplateDependencies local snapshot replay', () => {
         'callback containing a for-in assignment',
         '() => { for (width in { two: 1 }) {} }',
       ],
-    ].flatMap(([operation, expression]) =>
-      [
-        ['disabled', false],
-        ['enabled', true],
-      ].map(([mode, evaluate]) => [operation, mode, expression, evaluate])
-    )
+    ].flatMap(([operation, expression]) => [
+      [operation, 'disabled', expression, false] as const,
+      [operation, 'enabled', expression, true] as const,
+    ])
   )(
     'keeps a snapshot-local write in a deferred %s on the strict path when evaluation is %s',
     (_operation, _mode, expression, evaluate) => {
@@ -508,20 +504,17 @@ describe('collectOxcTemplateDependencies local snapshot replay', () => {
           return start;
         });
       const expressionOffset = 'tag`${'.length;
-      const result = collectOxcExpressionDependencies(
-        code,
-        filename,
-        false,
-        targetStarts.map((start) => ({
+      const result = collectOxcExpressionDependencies(code, filename, {
+        evaluate: false,
+        targetExpressionSpans: targetStarts.map((start) => ({
           end: start + expressionOffset + expression.length,
           start: start + expressionOffset,
         })),
-        undefined,
-        targetStarts.map((start) => ({
+        processorManagedExpressionSpans: targetStarts.map((start) => ({
           end: start + target.length,
           start,
-        }))
-      );
+        })),
+      });
       const values: unknown[] = [];
 
       runInNewContext(`${result.code}\nComponent();`, {

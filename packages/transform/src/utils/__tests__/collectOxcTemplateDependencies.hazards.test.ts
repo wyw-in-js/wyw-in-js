@@ -238,12 +238,15 @@ describe('collectOxcTemplateDependencies mutation provenance', () => {
       width;
     `;
     const expressionStart = code.lastIndexOf('width');
-    const result = collectOxcExpressionDependencies(code, filename, true, [
-      {
-        end: expressionStart + 'width'.length,
-        start: expressionStart,
-      },
-    ]);
+    const result = collectOxcExpressionDependencies(code, filename, {
+      evaluate: true,
+      targetExpressionSpans: [
+        {
+          end: expressionStart + 'width'.length,
+          start: expressionStart,
+        },
+      ],
+    });
 
     expect(result.staticValues).toEqual([]);
     expect(result.staticValueCandidates).toEqual([]);
@@ -1017,24 +1020,21 @@ describe('collectOxcTemplateDependencies mutation provenance', () => {
     const processorStart = code.indexOf('processor`');
     const processorEnd = code.indexOf('`;', processorStart) + 1;
     const expressionStart = code.lastIndexOf('width');
-    const result = collectOxcExpressionDependencies(
-      code,
-      filename,
-      true,
-      [
+    const result = collectOxcExpressionDependencies(code, filename, {
+      evaluate: true,
+      targetExpressionSpans: [
         {
           end: expressionStart + 'width'.length,
           start: expressionStart,
         },
       ],
-      undefined,
-      [
+      processorManagedExpressionSpans: [
         {
           end: processorEnd,
           start: processorStart,
         },
-      ]
-    );
+      ],
+    });
 
     expect(result.staticValues).toEqual([]);
     expect(result.staticValueCandidates).toHaveLength(1);
@@ -1064,24 +1064,21 @@ describe('collectOxcTemplateDependencies mutation provenance', () => {
       `;
       const processorStart = code.indexOf(processorSource);
       const expressionStart = code.lastIndexOf('width');
-      const result = collectOxcExpressionDependencies(
-        code,
-        filename,
-        true,
-        [
+      const result = collectOxcExpressionDependencies(code, filename, {
+        evaluate: true,
+        targetExpressionSpans: [
           {
             end: expressionStart + 'width'.length,
             start: expressionStart,
           },
         ],
-        undefined,
-        [
+        processorManagedExpressionSpans: [
           {
             end: processorStart + processorSource.length,
             start: processorStart,
           },
-        ]
-      );
+        ],
+      });
 
       expect(result.staticValues).toEqual([]);
       expect(result.staticValueCandidates).toHaveLength(1);
@@ -1188,14 +1185,9 @@ describe('collectOxcTemplateDependencies mutation provenance', () => {
     const processorStart = code.indexOf('processor`');
     const templateStart = processorStart + 'processor'.length;
     const processorEnd = code.indexOf('`;', processorStart) + 1;
-    const result = collectOxcTemplateDependencies(
-      code,
-      filename,
-      true,
-      [{ end: processorEnd, start: templateStart }],
-      undefined,
-      [{ end: processorEnd, start: processorStart }]
-    );
+    const result = collectOxcTemplateDependencies(code, filename, true, [
+      { end: processorEnd, start: templateStart },
+    ]);
 
     expect(result.staticValueCandidates).toEqual([
       expect.objectContaining({
@@ -1249,18 +1241,15 @@ describe('collectOxcTemplateDependencies mutation provenance', () => {
     const secondProcessorStart = code.lastIndexOf('processor`');
     const secondProcessorEnd = code.indexOf('`;', secondProcessorStart) + 1;
     const expressionStart = code.lastIndexOf('width');
-    const result = collectOxcExpressionDependencies(
-      code,
-      filename,
-      true,
-      [
+    const result = collectOxcExpressionDependencies(code, filename, {
+      evaluate: true,
+      targetExpressionSpans: [
         {
           end: expressionStart + 'width'.length,
           start: expressionStart,
         },
       ],
-      undefined,
-      [
+      processorManagedExpressionSpans: [
         {
           end: firstProcessorEnd,
           start: firstProcessorStart,
@@ -1269,8 +1258,8 @@ describe('collectOxcTemplateDependencies mutation provenance', () => {
           end: secondProcessorEnd,
           start: secondProcessorStart,
         },
-      ]
-    );
+      ],
+    });
 
     expect(result.staticValues).toEqual([]);
     expect(result.staticValueCandidates).toEqual([]);

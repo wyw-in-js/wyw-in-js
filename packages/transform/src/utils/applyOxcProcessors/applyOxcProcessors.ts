@@ -8,10 +8,7 @@ import type {
   OxcStaticValueCandidate,
 } from '../collectOxcTemplateDependencies';
 import type { DangerousCodePlan } from '../dangerousCodeRemoval';
-import {
-  collectOxcExpressionDependenciesForEvalFallback,
-  OxcSnapshotWriteUnsupportedError,
-} from '../collectOxcTemplateDependencies/expressionExtraction';
+import { OxcSnapshotWriteUnsupportedError } from '../collectOxcTemplateDependencies/expressionExtraction';
 import { EventEmitter } from '../EventEmitter';
 import { type AddedImport, createImportNameAllocator } from '../oxcAstService';
 import { isOxcNode } from '../oxc/ast';
@@ -287,32 +284,28 @@ export const applyOxcProcessors = (
     runtimeOnlyProcessorSpans,
   } = getEvaltimeCodePlan(processorManagedExpressionSpans);
   const extractDependencies = () => {
-    const ignoredTrees = evaltimeRemovedSpans.concat(sourceOnlySpans);
+    const spans = {
+      assertCanExtract,
+      ignoredTreeSpans: evaltimeRemovedSpans.concat(sourceOnlySpans),
+      processorManagedExpressionSpans,
+      targetExpressionSpans,
+    };
     try {
-      return collectOxcExpressionDependencies(
-        workingCode,
-        filename,
-        collectStaticExpressionValues,
-        targetExpressionSpans,
-        options.staticBindings,
-        processorManagedExpressionSpans,
-        ignoredTrees,
-        getEvalStrategy(options),
-        assertCanExtract
-      );
+      return collectOxcExpressionDependencies(workingCode, filename, {
+        ...spans,
+        evaluate: collectStaticExpressionValues,
+        staticBindings: options.staticBindings,
+        strategy: getEvalStrategy(options),
+      });
     } catch (error) {
       if (!(error instanceof OxcSnapshotWriteUnsupportedError)) {
         throw error;
       }
 
-      return collectOxcExpressionDependenciesForEvalFallback(
-        workingCode,
-        filename,
-        targetExpressionSpans,
-        processorManagedExpressionSpans,
-        ignoredTrees,
-        assertCanExtract
-      );
+      return collectOxcExpressionDependencies(workingCode, filename, {
+        ...spans,
+        allowSnapshotWriteFallback: true,
+      });
     }
   };
 

@@ -3,7 +3,10 @@
 import type { EvalStrategy, ExpressionValue } from '@wyw-in-js/shared';
 import { ValueType } from '@wyw-in-js/shared';
 import type { Expression, Node } from 'oxc-parser';
-import { createExpressionExtractor } from './expressionBatch';
+import {
+  createExpressionExtractor,
+  type ExpressionExtractionOptions,
+} from './expressionBatch';
 
 import { applyOxcEditsInRange } from '../oxc/fileEdits';
 import { collectOxcPatternRuntimeExpressions } from '../oxc/patterns';
@@ -70,7 +73,6 @@ import type {
   OxcNodeEnvFallback,
   OxcPureCallHint,
   OxcStaticImportReference,
-  StaticBindings,
   StaticLocalExpression,
   TemplateExtractionResult,
 } from './types';
@@ -871,75 +873,34 @@ export const isOxcStaticSerializableValue = (value: unknown): boolean =>
 export const collectOxcExpressionDependencies = (
   code: string,
   filename: string,
-  evaluate = false,
-  targetExpressionSpans?: ExpressionSpan[],
-  staticBindings?: StaticBindings,
-  processorManagedExpressionSpans: ExpressionSpan[] = [],
-  removedExpressionSpans: ExpressionSpan[] = [],
-  strategy?: EvalStrategy,
-  assertCanExtract?: ExtractionContext['assertCanExtract']
+  options: ExpressionExtractionOptions & {
+    /** Skip the entire subtree when tracking possible mutations. */
+    ignoredTreeSpans?: ExpressionSpan[];
+    targetExpressionSpans?: ExpressionSpan[];
+  } = {}
 ): TemplateExtractionResult => {
   const program = parseOxc(code, filename);
   const analysis = analyzeProgram(program, {
     collectTargetExpressions: true,
-    expressionSpanLookup: createSpanLookup(targetExpressionSpans),
+    expressionSpanLookup: createSpanLookup(options.targetExpressionSpans),
     mutationHazardIgnoreLookup: createSpanLookup(
-      processorManagedExpressionSpans
+      options.processorManagedExpressionSpans
     ),
-    mutationHazardIgnoreTreeLookup: createSpanLookup(removedExpressionSpans),
+    mutationHazardIgnoreTreeLookup: createSpanLookup(options.ignoredTreeSpans),
   });
 
-  return extractExpressions(
-    code,
-    filename,
-    evaluate,
-    program,
-    analysis,
-    analysis.targetExpressions,
-    staticBindings,
-    processorManagedExpressionSpans,
-    false,
-    strategy,
-    assertCanExtract
-  );
-};
-
-export const collectOxcExpressionDependenciesForEvalFallback = (
-  code: string,
-  filename: string,
-  targetExpressionSpans?: ExpressionSpan[],
-  processorManagedExpressionSpans: ExpressionSpan[] = [],
-  removedExpressionSpans: ExpressionSpan[] = [],
-  assertCanExtract?: ExtractionContext['assertCanExtract']
-): TemplateExtractionResult => {
-  const program = parseOxc(code, filename);
-  const analysis = analyzeProgram(program, {
-    collectTargetExpressions: true,
-    expressionSpanLookup: createSpanLookup(targetExpressionSpans),
-    mutationHazardIgnoreLookup: createSpanLookup(
-      processorManagedExpressionSpans
-    ),
-    mutationHazardIgnoreTreeLookup: createSpanLookup(removedExpressionSpans),
-  });
   const extracted = extractExpressions(
     code,
     filename,
-    false,
     program,
     analysis,
     analysis.targetExpressions,
-    undefined,
-    processorManagedExpressionSpans,
-    true,
-    undefined,
-    assertCanExtract
+    options
   );
 
-  return {
-    ...extracted,
-    staticValueCandidates: [],
-    staticValues: [],
-  };
+  return options.allowSnapshotWriteFallback
+    ? { ...extracted, staticValueCandidates: [], staticValues: [] }
+    : extracted;
 };
 
 export const collectOxcTemplateDependencies = (
@@ -957,12 +918,7 @@ export const collectOxcTemplateDependencies = (
     (template) => template.expressions
   );
 
-  return extractExpressions(
-    code,
-    filename,
+  return extractExpressions(code, filename, program, analysis, expressions, {
     evaluate,
-    program,
-    analysis,
-    expressions
-  );
+  });
 };

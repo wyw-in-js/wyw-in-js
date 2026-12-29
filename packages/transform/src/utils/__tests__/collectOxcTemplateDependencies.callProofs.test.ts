@@ -27,26 +27,25 @@ const extract = (code: string, strategy: EvalStrategy = 'hybrid') => {
       })
     )
   );
-  const result = collectOxcExpressionDependencies(
-    code,
-    filename,
-    true,
-    interpolations,
-    undefined,
-    styles,
-    [],
-    strategy
-  );
+  const result = collectOxcExpressionDependencies(code, filename, {
+    evaluate: true,
+    targetExpressionSpans: interpolations,
+    processorManagedExpressionSpans: styles,
+    strategy,
+  });
 
   return {
     ...result,
     values: Object.fromEntries(
-      interpolations.map(({ end, start }, index) => [
-        code.slice(start, end),
-        result.staticValues.find(
-          ({ name }) => name === result.expressionValues[index].ex.name
-        )?.value,
-      ])
+      interpolations.map(({ end, start }, index) => {
+        const { ex } = result.expressionValues[index];
+        return [
+          code.slice(start, end),
+          ex.type === 'Identifier'
+            ? result.staticValues.find(({ name }) => name === ex.name)?.value
+            : undefined,
+        ];
+      })
     ),
   };
 };
