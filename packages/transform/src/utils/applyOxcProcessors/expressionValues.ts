@@ -278,8 +278,7 @@ export const buildParams = (
   code: string,
   loc: LocationLookup,
   filename: string | null | undefined,
-  expressionValues: ExpressionValue[],
-  collapseQualifiedCallee: boolean
+  expressionValues: ExpressionValue[]
 ): Params | null => {
   const params = buildCalleeParams(
     usage.callee,
@@ -287,10 +286,11 @@ export const buildParams = (
     loc,
     filename,
     expressionValues,
-    collapseQualifiedCallee
+    usage.collapseQualifiedCallee
   );
-  if (!params) {
-    return null;
+  // Source-only usages have no slots in the shared expression value queue.
+  if (!params || usage.sourceOnly) {
+    return params;
   }
 
   if (usage.kind === 'template') {

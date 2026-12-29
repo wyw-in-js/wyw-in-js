@@ -160,6 +160,8 @@ export type TemplateExtractionResult = {
   staticValueCandidates: OxcStaticValueCandidate[];
   staticValues: OxcStaticValue[];
   staticVarReadFallbacks?: OxcStaticVarReadFallback[];
+  /** Source identifiers and any additional bindings allocated by extraction. */
+  usedNames?: Set<string>;
 };
 
 export type StaticBindings = Record<string, Record<string, unknown>>;
@@ -254,6 +256,8 @@ export type StaticCallProofs = {
 };
 
 export type ExtractionContext = {
+  /** Check local source copied into an evaluation helper. */
+  assertCanExtract?: (span: ExpressionSpan) => void;
   bindingIndex: BindingIndex;
   callableMutationHints: () => CallableMutationHints;
   code: string;

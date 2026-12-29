@@ -93,7 +93,23 @@ export type ArrowFunctionExpression = Expression & {
   type: 'ArrowFunctionExpression';
 };
 
+type SourceExpression = Expression & {
+  readonly code: string;
+  readonly type: 'SourceExpression';
+};
+
 export type AstService = {
+  /** Available to processors that opt in with `static sourceOnly = true`. */
+  readonly usage?: {
+    /** Exclusive UTF-16 offset of the end of the call or tagged template. */
+    readonly end: number;
+    /** The complete module as passed to WyW, before any replacements. */
+    readonly source: string;
+    /** Inclusive UTF-16 offset of the call or tagged template. */
+    readonly start: number;
+    /** Parse one expression in this module's dialect for use in a replacement. */
+    expression(text: string): SourceExpression;
+  };
   addDefaultImport(source: string, nameHint?: string): Identifier;
   addNamedImport(name: string, source: string, nameHint?: string): Identifier;
   arrayExpression(elements: (Expression | null)[]): ArrayExpression;
@@ -140,6 +156,10 @@ const expressionToCodeWithContext = (
   expression: Expression,
   context: PrintContext
 ): string => {
+  if (expression.type === 'SourceExpression') {
+    return (expression as SourceExpression).code;
+  }
+
   if (expression.type === 'Identifier') {
     return (expression as Identifier).name;
   }

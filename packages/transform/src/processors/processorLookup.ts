@@ -14,9 +14,10 @@ import { resolveProcessorReference } from './manifest';
 
 const nodeRequire = createRequire(import.meta.url);
 
-export type ProcessorClass = new (
+export type ProcessorClass = (new (
   ...args: ConstructorParameters<typeof BaseProcessor>
-) => BaseProcessor;
+) => BaseProcessor) &
+  Pick<typeof BaseProcessor, 'sourceOnly'>;
 
 // Keyed by the resolved package.json path: two versions of one package
 // installed for different importers declare their tags independently.

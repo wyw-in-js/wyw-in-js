@@ -1,4 +1,6 @@
 /* eslint-env jest */
+import { join } from 'path';
+
 import type { ProcessorStaticValue } from '@wyw-in-js/processor-utils';
 
 import { EventEmitter } from '../../../utils/EventEmitter';
@@ -29,6 +31,36 @@ const cssTemplateSemantics = {
 };
 
 describe('buildStaticPlan', () => {
+  it('leaves source-only arguments out of a mixed static plan', () => {
+    const plan = buildStaticPlan({
+      code: `
+        import { capture } from 'author';
+        import { css } from 'styles';
+        import { config, color } from './config';
+        export const first = capture(read(config));
+        export const second = css\`color: \${color};\`;
+      `,
+      filename,
+      options: {
+        tagResolver: (source) => {
+          const fixtures = join(__dirname, '../../../__tests__/__fixtures__');
+          if (source === 'author') {
+            return join(fixtures, 'test-source-only-processor.js');
+          }
+          return source === 'styles'
+            ? join(fixtures, 'test-css-processor.js')
+            : null;
+        },
+      },
+    });
+
+    expect(plan.needs).toMatchObject([{ name: 'color', source: './config' }]);
+    expect(plan.processorUsages).toMatchObject([
+      { imported: 'capture', staticValueNames: [] },
+      { imported: 'css', staticValueNames: [expect.stringMatching(/^_exp/)] },
+    ]);
+  });
+
   it('combines cached plan facts with settled static state', () => {
     const attribution = buildStaticPlanAttribution({
       filename,

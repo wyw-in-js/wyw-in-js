@@ -14,6 +14,7 @@ import type {
 } from '../collectOxcTemplateDependencies';
 import type { TemplateExtractionResult } from '../collectOxcTemplateDependencies/types';
 import type { OxcAstService } from '../oxcAstService';
+import type { OxcEditHistory } from '../oxc/fileEdits';
 import type { OxcLocationLookup } from '../oxc/sourceLocations';
 import type { ProcessorClass } from '../../processors/processorLookup';
 import type { DeclarativeProcessorSemantics } from '../../processors/declarativeSemantics';
@@ -54,6 +55,7 @@ export type ApplyOxcProcessorsResult = {
   processors: BaseProcessor[];
   pureCallHints: OxcPureCallHint[];
   runtimeProcessorPlan?: OxcProcessorAnalysisPlan;
+  runtimeEdits?: OxcEditHistory;
   staticPlanFacts: StaticPlanFacts;
   staticValueCandidates: OxcStaticValueCandidate[];
   staticValues: OxcStaticValue[];
@@ -66,25 +68,20 @@ export type OxcIdentifier = Expression & {
   type: 'Identifier';
 };
 
-export type ProcessorUsage =
-  | {
-      ancestors: Node[];
-      callee: Expression;
-      collapseQualifiedCallee: boolean;
-      definedProcessor: DefinedProcessor;
-      kind: 'call';
-      replacementTarget: Expression;
-      target: CallExpression;
-    }
-  | {
-      ancestors: Node[];
-      callee: Expression;
-      collapseQualifiedCallee: boolean;
-      definedProcessor: DefinedProcessor;
-      kind: 'template';
-      replacementTarget: Expression;
-      target: TaggedTemplateExpression;
-    };
+export type ResolvedProcessor = {
+  collapseQualifiedCallee: boolean;
+  definedProcessor: DefinedProcessor;
+  sourceOnly: boolean;
+};
+
+export type ProcessorUsage = ResolvedProcessor & {
+  ancestors: Node[];
+  callee: Expression;
+  replacementTarget: Expression;
+} & (
+    | { kind: 'call'; target: CallExpression }
+    | { kind: 'template'; target: TaggedTemplateExpression }
+  );
 
 export type ExpressionSpan = {
   end: number;

@@ -135,6 +135,69 @@ diagnostic artifacts.
 
 This method should return a string that represents the source code of the tagged template.
 
+## Processing source before evaluation
+
+Use `BaseProcessor` with `static sourceOnly = true` when a call contains syntax you want to compile, such as a
+closure over a function parameter. The constructor receives only the callee. WyW leaves the arguments and any
+nested processor syntax inside the call to your processor. This also works for direct tagged templates.
+Other processors in the module can still evaluate their own inputs. Keep source-only calls outside another
+processor's evaluated arguments and interpolations. WyW reports an error if evaluation would copy a source-only
+call into a helper, including through a local variable.
+
+`this.astService.usage.source` is the module text passed to WyW. To work with TypeScript annotations, run the
+transform before another tool strips them. The original call is `source.slice(start, end)` with zero-based UTF-16
+offsets and an exclusive end. `usage.expression(text)` parses one replacement expression in the module's language
+and reports invalid syntax at the original call.
+
+For example, suppose your analyzer returns a map from each call's start offset to its end offset and compiled
+expression. Run it in `doRuntimeReplacement` and cache the result by `this.context`, which is shared by the
+processors in the same pass over a file. This keeps edits to the same filename from reusing an old analysis.
+
+```js
+import { BaseProcessor } from '@wyw-in-js/processor-utils';
+import { analyze } from './analyze.js';
+
+const modules = new WeakMap();
+
+export default class QueryProcessor extends BaseProcessor {
+  static sourceOnly = true;
+
+  get asSelector() {
+    throw new Error('Queries have no CSS selector.');
+  }
+
+  get value() {
+    return this.astService.nullLiteral();
+  }
+
+  build() {}
+
+  doEvaltimeReplacement() {
+    this.replacer(this.value, false);
+  }
+
+  doRuntimeReplacement() {
+    const { usage } = this.astService;
+    let calls = modules.get(this.context);
+    if (!calls) {
+      const run = this.astService.addNamedImport('run', 'query-runtime');
+      calls = analyze(usage.source, this.context.filename, run.name);
+      modules.set(this.context, calls);
+    }
+
+    const call = calls.get(usage.start);
+    if (!call || call.end !== usage.end) {
+      throw new Error('The analyzer and WyW disagree on the call range.');
+    }
+    this.replacer(usage.expression(call.expression), false);
+  }
+}
+```
+
+Use the local name returned by `addNamedImport` or `addDefaultImport` in the generated code. WyW reserves names
+across calls in a file and reuses matching import requests. Source maps point generated expressions to the
+start of their original calls.
+
 ## Processor Options
 
 Processor packages can define their own typed option namespace by augmenting `WywInJsProcessorOptions` from

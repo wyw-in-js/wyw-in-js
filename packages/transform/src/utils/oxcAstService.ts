@@ -31,10 +31,25 @@ const createIdentifier = (name: string): Identifier => ({
   type: 'Identifier',
 });
 
-const createNameAllocator = (usedNames: Iterable<string>) => {
-  const used = new Set(usedNames);
+export type AllocateImportName = (
+  source: string,
+  imported: string,
+  hint: string
+) => string;
 
-  return (hint: string): string => {
+export const createImportNameAllocator = (
+  usedNames: Iterable<string>
+): AllocateImportName => {
+  const used = new Set(usedNames);
+  const allocated = new Map<string, string>();
+
+  return (source, imported, hint) => {
+    const key = JSON.stringify([source, imported, hint]);
+    const existing = allocated.get(key);
+    if (existing) {
+      return existing;
+    }
+
     let candidate = hint.replace(/[^A-Za-z0-9_$]/g, '_') || '_import';
     if (!/^[A-Za-z_$]/.test(candidate)) {
       candidate = `_${candidate}`;
@@ -48,19 +63,21 @@ const createNameAllocator = (usedNames: Iterable<string>) => {
     }
 
     used.add(next);
+    allocated.set(key, next);
     return next;
   };
 };
 
 export const createOxcAstService = (
-  usedNames: Iterable<string> = []
+  names: Iterable<string> | AllocateImportName = []
 ): OxcAstService => {
   const addedImports: AddedImport[] = [];
-  const allocateName = createNameAllocator(usedNames);
+  const allocateName =
+    typeof names === 'function' ? names : createImportNameAllocator(names);
 
   return {
     addDefaultImport(source: string, nameHint = 'defaultImport'): Identifier {
-      const local = allocateName(nameHint);
+      const local = allocateName(source, 'default', nameHint);
       addedImports.push({ imported: 'default', local, source });
       return createIdentifier(local);
     },
@@ -70,7 +87,7 @@ export const createOxcAstService = (
       source: string,
       nameHint: string = name
     ): Identifier {
-      const local = allocateName(nameHint);
+      const local = allocateName(source, name, nameHint);
       addedImports.push({ imported: name, local, source });
       return createIdentifier(local);
     },

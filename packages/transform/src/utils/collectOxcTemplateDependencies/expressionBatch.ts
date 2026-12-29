@@ -65,6 +65,15 @@ const getInsertionPoints = (
   return insertionPoints;
 };
 
+export type ExpressionExtractionOptions = {
+  allowSnapshotWriteFallback?: boolean;
+  assertCanExtract?: ExtractionContext['assertCanExtract'];
+  evaluate?: boolean;
+  processorManagedExpressionSpans?: ExpressionSpan[];
+  staticBindings?: StaticBindings;
+  strategy?: EvalStrategy;
+};
+
 export const createExpressionExtractor = ({
   extractExpression,
   literalExpressionValue,
@@ -86,7 +95,6 @@ export const createExpressionExtractor = ({
   return (
     code: string,
     filename: string,
-    evaluate: boolean,
     program: Program,
     analysis: Pick<
       ProgramAnalysis,
@@ -97,10 +105,14 @@ export const createExpressionExtractor = ({
       | 'usedNames'
     >,
     expressions: Expression[],
-    staticBindings?: StaticBindings,
-    processorManagedExpressionSpans: ExpressionSpan[] = [],
-    allowSnapshotWriteFallback = false,
-    strategy: EvalStrategy = DEFAULT_EVAL_STRATEGY
+    {
+      allowSnapshotWriteFallback = false,
+      assertCanExtract,
+      evaluate = false,
+      processorManagedExpressionSpans = [],
+      staticBindings,
+      strategy = DEFAULT_EVAL_STRATEGY,
+    }: ExpressionExtractionOptions
   ): TemplateExtractionResult => {
     if (expressions.length === 0) {
       return {
@@ -116,6 +128,7 @@ export const createExpressionExtractor = ({
 
     const insertionPoints = getInsertionPoints(program, expressions);
     const ctx: ExtractionContext = {
+      assertCanExtract,
       bindingIndex: analysis.bindingIndex,
       callableMutationHints: createCallableMutationHintsReader(program),
       code,
@@ -306,6 +319,7 @@ export const createExpressionExtractor = ({
       staticValueCandidates: ctx.staticValueCandidates,
       staticValues: ctx.staticValues,
       ...(staticVarReadFallbacks.length > 0 ? { staticVarReadFallbacks } : {}),
+      usedNames: ctx.usedNames,
     };
   };
 };

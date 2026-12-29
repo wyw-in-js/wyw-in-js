@@ -8,17 +8,15 @@ import type {
   OxcStaticValueCandidate,
 } from '../collectOxcTemplateDependencies';
 import type { DangerousCodePlan } from '../dangerousCodeRemoval';
-import {
-  collectOxcExpressionDependenciesForEvalFallback,
-  OxcSnapshotWriteUnsupportedError,
-} from '../collectOxcTemplateDependencies/expressionExtraction';
+import { OxcSnapshotWriteUnsupportedError } from '../collectOxcTemplateDependencies/expressionExtraction';
 import { EventEmitter } from '../EventEmitter';
-import type { AddedImport } from '../oxcAstService';
+import { type AddedImport, createImportNameAllocator } from '../oxcAstService';
 import { isOxcNode } from '../oxc/ast';
 import {
   applyOxcEdits,
   createOxcFileEdits,
   type OxcEdit,
+  type OxcEditHistory,
 } from '../oxc/fileEdits';
 import {
   buildOxcCodeFrameError,
@@ -49,8 +47,8 @@ import { getEvalStrategy, usesStaticEvaluation } from '../evalStrategy';
 import { createProcessor } from './processorFactory';
 import {
   addProcessorDeclaration,
+  collectProcessorSpans,
   collectProcessorUsages,
-  collectUsageExpressionSpans,
   type ProcessorDeclarations,
 } from './processorUsages';
 import { removeUnusedAfterReplacement } from './cleanup-after-replacement';
@@ -274,42 +272,40 @@ export const applyOxcProcessors = (
     };
   }
 
-  const targetExpressionSpans = processorUsages.flatMap(
-    collectUsageExpressionSpans
-  );
-  const processorManagedExpressionSpans = processorUsages.map((usage) => ({
-    end: usage.target.end,
-    start: usage.target.start,
-  }));
+  const {
+    assertCanExtract,
+    processorManagedExpressionSpans,
+    sourceOnlySpans,
+    targetExpressionSpans,
+  } = collectProcessorSpans(processorUsages, workingCode, filename);
   const {
     removedSpans: evaltimeRemovedSpans,
     replacements: evaltimeCodeReplacements,
     runtimeOnlyProcessorSpans,
   } = getEvaltimeCodePlan(processorManagedExpressionSpans);
   const extractDependencies = () => {
+    const spans = {
+      assertCanExtract,
+      ignoredTreeSpans: evaltimeRemovedSpans.concat(sourceOnlySpans),
+      processorManagedExpressionSpans,
+      targetExpressionSpans,
+    };
     try {
-      return collectOxcExpressionDependencies(
-        workingCode,
-        filename,
-        collectStaticExpressionValues,
-        targetExpressionSpans,
-        options.staticBindings,
-        processorManagedExpressionSpans,
-        evaltimeRemovedSpans,
-        getEvalStrategy(options)
-      );
+      return collectOxcExpressionDependencies(workingCode, filename, {
+        ...spans,
+        evaluate: collectStaticExpressionValues,
+        staticBindings: options.staticBindings,
+        strategy: getEvalStrategy(options),
+      });
     } catch (error) {
       if (!(error instanceof OxcSnapshotWriteUnsupportedError)) {
         throw error;
       }
 
-      return collectOxcExpressionDependenciesForEvalFallback(
-        workingCode,
-        filename,
-        targetExpressionSpans,
-        processorManagedExpressionSpans,
-        evaltimeRemovedSpans
-      );
+      return collectOxcExpressionDependencies(workingCode, filename, {
+        ...spans,
+        allowSnapshotWriteFallback: true,
+      });
     }
   };
 
@@ -340,9 +336,15 @@ export const applyOxcProcessors = (
   const loc = createOxcLocationLookup(workingCode);
   const usedNames =
     reusablePlan?.usedNames ??
-    eventEmitter.perf(perfLabel('usedNames'), () => collectUsedNames(program));
+    eventEmitter.perf(
+      perfLabel('usedNames'),
+      () => extracted.usedNames ?? collectUsedNames(program)
+    );
+  // Share names within a pass, never the reservations of a previous pass.
+  const allocateImportName = createImportNameAllocator(usedNames);
   const addedImports: AddedImport[] = [];
   const replacements: OxcEdit[] = [];
+  let runtimeEdits: OxcEditHistory | undefined;
   const createdProcessors: CreatedProcessor[] = [];
   const processors: BaseProcessor[] = [];
   const processorClassNamesByLocal = new Map<string, string>();
@@ -373,19 +375,15 @@ export const applyOxcProcessors = (
         workingCode,
         loc,
         filename,
-        templateExpressionValues,
-        usage.collapseQualifiedCallee
+        templateExpressionValues
       );
       if (!params) {
         return;
       }
 
       const created = createProcessor(
-        usage.definedProcessor,
+        usage,
         params,
-        usage.target,
-        usage.replacementTarget,
-        usage.ancestors,
         fileContext,
         options,
         workingCode,
@@ -397,7 +395,7 @@ export const applyOxcProcessors = (
             span.end >= usage.replacementTarget.end
         ),
         isTagReferenced(program, usage.ancestors),
-        usedNames,
+        allocateImportName,
         replacements
       );
 
@@ -406,6 +404,9 @@ export const applyOxcProcessors = (
       }
 
       const { astService, processor } = created;
+      if (cleanupUnused && astService.usage) {
+        runtimeEdits ??= [];
+      }
 
       const owner = getTagOwner(usage.ancestors);
       if (owner?.type === 'VariableDeclarator') {
@@ -515,12 +516,12 @@ export const applyOxcProcessors = (
 
   // Processor edits win over evaltime removals, which win over extracted
   // expression edits, when two of them cover the same range.
-  const applyFileEdits = (): string =>
+  const applyFileEdits = (history?: OxcEditHistory): string =>
     createOxcFileEdits(workingCode)
       .add(replacements)
       .add(evaltimeCodeReplacements)
       .add(extracted.replacements)
-      .apply();
+      .apply(history);
   const replacedCode = applyFileEdits();
   const metadataExtendsHelperNames =
     collectWYWMetaExtendsHelperNames(replacedCode);
@@ -533,9 +534,10 @@ export const applyOxcProcessors = (
 
   const buildCode = (): string => {
     const codeWithAddedImports = insertAddedImports(
-      applyFileEdits(),
+      applyFileEdits(runtimeEdits),
       filename,
-      addedImports
+      addedImports,
+      runtimeEdits
     );
 
     return cleanupUnused
@@ -548,7 +550,8 @@ export const applyOxcProcessors = (
             options.preserveSideEffectImportLocals ?? new Set(),
             options.preserveSideEffectImportOrderLocals ??
               options.preserveSideEffectImportLocals ??
-              new Set()
+              new Set(),
+            runtimeEdits
           )
         )
       : codeWithAddedImports;
@@ -561,6 +564,7 @@ export const applyOxcProcessors = (
     processors,
     pureCallHints: extracted.pureCallHints,
     runtimeProcessorPlan: capturedRuntimeProcessorPlan,
+    runtimeEdits,
     staticPlanFacts: collectStaticPlanFacts(
       processorUsages,
       extracted.staticValueCandidates,

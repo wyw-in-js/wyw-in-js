@@ -342,6 +342,7 @@ const collectSnapshotStatements = (
       throw snapshotReplayError();
     }
 
+    ctx.assertCanExtract?.(statement);
     selectedStatements.add(statement);
     pendingStatements.push(statement);
   };

@@ -12,6 +12,11 @@ import type { Binding } from '../collectOxcTemplateDependencies/types';
 import { getOxcNodeChildren } from '../oxc/ast';
 import { collectOxcPatternBindingNames } from '../oxc/patterns';
 import { isOxcFunctionLike } from '../oxc/runtimeSemantics';
+import {
+  buildOxcCodeFrameError,
+  createOxcLocationLookup,
+  createOxcSourceLocation,
+} from '../oxc/sourceLocations';
 import type {
   CallExpressionLike,
   DefinedProcessor,
@@ -19,6 +24,7 @@ import type {
   OxcIdentifier,
   ProcessorUsage,
   QualifiedExpression,
+  ResolvedProcessor,
   SequenceExpressionLike,
 } from './types';
 
@@ -74,7 +80,10 @@ export const getRootIdentifier = (node: Expression): OxcIdentifier | null => {
   return null;
 };
 
-export const getQualifiedName = (node: Expression): string | null => {
+export const getQualifiedName = (
+  node: Expression,
+  allowCalls = true
+): string | null => {
   const expression = unwrapQualifiedExpression(node);
 
   if (expression.type === 'Identifier') {
@@ -82,12 +91,12 @@ export const getQualifiedName = (node: Expression): string | null => {
   }
 
   if (expression.type === 'MemberExpression') {
-    const object = getQualifiedName(expression.object);
+    const object = getQualifiedName(expression.object, allowCalls);
     const member = getMemberName(expression);
     return object && member ? `${object}.${member}` : null;
   }
 
-  if (expression.type === 'CallExpression') {
+  if (allowCalls && expression.type === 'CallExpression') {
     return getQualifiedName((expression as CallExpressionLike).callee);
   }
 
@@ -97,17 +106,21 @@ export const getQualifiedName = (node: Expression): string | null => {
 export const resolveDefinedProcessor = (
   callee: Expression,
   definedProcessors: Map<string, DefinedProcessor>
-): {
-  collapseQualifiedCallee: boolean;
-  definedProcessor: DefinedProcessor;
-} | null => {
+): ResolvedProcessor | null => {
   const qualified = getQualifiedName(callee);
   if (qualified) {
     const definedProcessor = definedProcessors.get(qualified);
     if (definedProcessor) {
+      // A call on the result of a source processor belongs to the caller.
+      const sourceOnly = definedProcessor[0].sourceOnly === true;
+      if (sourceOnly && !getQualifiedName(callee, false)) {
+        return null;
+      }
+
       return {
         collapseQualifiedCallee: qualified.includes('.'),
         definedProcessor,
+        sourceOnly,
       };
     }
   }
@@ -118,10 +131,11 @@ export const resolveDefinedProcessor = (
   }
 
   const definedProcessor = definedProcessors.get(root.name);
-  return definedProcessor
+  return definedProcessor && definedProcessor[0].sourceOnly !== true
     ? {
         collapseQualifiedCallee: false,
         definedProcessor,
+        sourceOnly: false,
       }
     : null;
 };
@@ -263,50 +277,39 @@ export const collectProcessorUsages = (
   const usages: ProcessorUsage[] = [];
   const ancestors: Node[] = [];
   let mayBeShadowed = false;
+  let hasSourceOnly = false;
 
   const walk = (node: Node, parent: Node | null = null): void => {
     if (!mayBeShadowed && declarations.size > 0) {
       mayBeShadowed = redeclaresProcessorName(node, declarations);
     }
 
-    if (node.type === 'TaggedTemplateExpression') {
-      const callee = node.tag as Expression;
-      const resolvedProcessor = resolveDefinedProcessor(
-        callee,
-        definedProcessors
-      );
-      if (resolvedProcessor) {
-        usages.push({
-          ancestors: [...ancestors],
-          callee,
-          collapseQualifiedCallee: resolvedProcessor.collapseQualifiedCallee,
-          definedProcessor: resolvedProcessor.definedProcessor,
-          kind: 'template',
-          replacementTarget: expandReplacementTarget(node, ancestors),
-          target: node,
-        });
-      }
-    } else if (
-      node.type === 'CallExpression' &&
-      !isCallTagOfTaggedTemplate(node, parent)
+    if (
+      node.type === 'TaggedTemplateExpression' ||
+      node.type === 'CallExpression'
     ) {
-      const { callee } = node as CallExpressionLike;
-      const resolvedProcessor = resolveDefinedProcessor(
-        callee,
-        definedProcessors
-      );
-      if (resolvedProcessor) {
+      const callee =
+        node.type === 'TaggedTemplateExpression'
+          ? (node.tag as Expression)
+          : (node as CallExpressionLike).callee;
+      const resolved = resolveDefinedProcessor(callee, definedProcessors);
+      if (
+        resolved &&
+        (node.type !== 'CallExpression' ||
+          resolved.sourceOnly ||
+          !isCallTagOfTaggedTemplate(node, parent))
+      ) {
+        hasSourceOnly ||= resolved.sourceOnly;
         usages.push({
+          ...resolved,
           ancestors: [...ancestors],
           callee,
-          collapseQualifiedCallee: resolvedProcessor.collapseQualifiedCallee,
-          definedProcessor: resolvedProcessor.definedProcessor,
-          kind: 'call',
-          replacementTarget: expandReplacementTarget(
-            node as CallExpression,
-            ancestors
-          ),
-          target: node as CallExpression,
+          replacementTarget: resolved.sourceOnly
+            ? (node as Expression)
+            : expandReplacementTarget(node as Expression, ancestors),
+          ...(node.type === 'TaggedTemplateExpression'
+            ? { kind: 'template' as const, target: node }
+            : { kind: 'call' as const, target: node as CallExpression }),
         });
       }
     }
@@ -321,11 +324,22 @@ export const collectProcessorUsages = (
 
   walk(program);
 
-  return (
+  const ordered = (
     mayBeShadowed
       ? withoutShadowedUsages(program, usages, declarations)
       : usages
   ).sort((a, b) => a.target.start - b.target.start);
+
+  if (!hasSourceOnly) return ordered;
+
+  // Only a resolved processor can own a range. A shadowing parameter named
+  // like a source processor must not hide real tags inside its arguments.
+  let ownedEnd = 0;
+  return ordered.filter(({ sourceOnly, target }) => {
+    if (target.start < ownedEnd) return false;
+    if (sourceOnly) ownedEnd = target.end;
+    return true;
+  });
 };
 
 export const expressionSpan = (expression: Expression): ExpressionSpan => ({
@@ -354,7 +368,7 @@ export const collectCallArgumentSpans = (
   return [];
 };
 
-export const collectUsageExpressionSpans = (
+const collectUsageExpressionSpans = (
   usage: ProcessorUsage
 ): ExpressionSpan[] => {
   const calleeSpans = collectCallArgumentSpans(usage.callee);
@@ -373,4 +387,61 @@ export const collectUsageExpressionSpans = (
       arg.type === 'SpreadElement' ? [] : [expressionSpan(arg as Expression)]
     ),
   ];
+};
+
+export const collectProcessorSpans = (
+  usages: ProcessorUsage[],
+  code: string,
+  filename: string
+) => {
+  const processorManagedExpressionSpans: ExpressionSpan[] = [];
+  const sourceOnlySpans: ExpressionSpan[] = [];
+  const targetExpressionSpans: ExpressionSpan[] = [];
+  let outerEnd = 0;
+  const rejectSourceOnly = (span: ExpressionSpan): never => {
+    throw buildOxcCodeFrameError(
+      code,
+      createOxcSourceLocation(
+        span.start,
+        span.end,
+        createOxcLocationLookup(code),
+        filename
+      ),
+      'A source-only processor cannot be copied into an evaluated processor argument or interpolation.'
+    );
+  };
+
+  usages.forEach((usage) => {
+    const span = expressionSpan(usage.target);
+    processorManagedExpressionSpans.push(span);
+    if (usage.sourceOnly) {
+      // Extraction would copy this call into the enclosing processor's
+      // evaluation helper before its own replacement can take effect.
+      if (span.start < outerEnd) {
+        rejectSourceOnly(span);
+      }
+      // The entire subtree is input to the processor. Even a nested call
+      // cannot mutate values read by a later interpolation during evaluation.
+      sourceOnlySpans.push(span);
+    } else {
+      outerEnd = Math.max(outerEnd, span.end);
+      targetExpressionSpans.push(...collectUsageExpressionSpans(usage));
+    }
+  });
+
+  // Local bindings can also pull source-only calls into evaluation through
+  // hoisted declarations or snapshots, without syntactic nesting.
+  const assertCanExtract = ({ start, end }: ExpressionSpan): void => {
+    const call = sourceOnlySpans.find(
+      (span) => start <= span.start && span.end <= end
+    );
+    if (call) rejectSourceOnly(call);
+  };
+
+  return {
+    assertCanExtract: sourceOnlySpans.length ? assertCanExtract : undefined,
+    processorManagedExpressionSpans,
+    sourceOnlySpans,
+    targetExpressionSpans,
+  };
 };
