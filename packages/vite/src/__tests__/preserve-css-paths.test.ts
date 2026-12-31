@@ -289,6 +289,70 @@ describe('vite preserveCssPaths', () => {
     expect((bundle['index.js'] as any).code).toBe(expected);
   });
 
+  it('imports the css of a preserveModules chunk that holds the text of the import', async () => {
+    const { default: wywInJS } = await loadWywInJS();
+
+    const outputOptions = {
+      format: 'es',
+      preserveModules: true,
+      preserveModulesRoot: '/project/src',
+    };
+
+    const plugin = wywInJS({ preserveCssPaths: true });
+    plugin.configResolved?.({
+      root: '/project',
+      mode: 'production',
+      command: 'build',
+      base: '/',
+      createResolver: () => jest.fn().mockResolvedValue(undefined),
+      build: {
+        lib: { entry: '/project/src/index.ts', formats: ['es'] },
+        cssCodeSplit: true,
+        rollupOptions: { output: outputOptions },
+      },
+    } as any);
+
+    const code = 'export const root = `a();import "./index.wyw-in-js.css"`;\n';
+    fake.answerOnce(() => withCss(code, '.root { color: red; }'));
+
+    await plugin.transform?.call(
+      { warn: jest.fn() } as any,
+      code,
+      '/project/src/index.ts'
+    );
+
+    const bundle = {
+      'index.js': {
+        type: 'chunk',
+        fileName: 'index.js',
+        code,
+        facadeModuleId: '/project/src/index.ts',
+      },
+      'index.wyw-in-js.css': {
+        type: 'asset',
+        fileName: 'index.wyw-in-js.css',
+        name: '/project/src/index.wyw-in-js.css',
+        source: '.root { color: red; }',
+      },
+    };
+
+    const expected = `import "./index.wyw-in-js.css";\n${code}`;
+
+    plugin.generateBundle?.(
+      outputOptions as any,
+      bundle as any,
+      false as never
+    );
+    expect((bundle['index.js'] as any).code).toBe(expected);
+
+    plugin.generateBundle?.(
+      outputOptions as any,
+      bundle as any,
+      false as never
+    );
+    expect((bundle['index.js'] as any).code).toBe(expected);
+  });
+
   it('restores renamed root-level css imports for preserveModules chunks without build.lib', async () => {
     const { default: wywInJS } = await loadWywInJS();
 

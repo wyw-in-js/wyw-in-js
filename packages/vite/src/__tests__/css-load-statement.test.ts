@@ -1,4 +1,4 @@
-import { prependCssLoadStatement } from '../cssAssets';
+import { hasCssLoadStatement, prependCssLoadStatement } from '../cssAssets';
 
 const specifier = './button.wyw-in-js.css';
 const imported = 'import "./button.wyw-in-js.css";\n';
@@ -56,5 +56,90 @@ describe('prependCssLoadStatement', () => {
     '',
   ])('starts with the import when there is no directive: %j', (code) => {
     expect(prepend(code)).toBe(`${imported}${code}`);
+  });
+
+  it('starts a new line after a hashbang that has none', () => {
+    expect(prepend('#!/usr/bin/env node')).toBe(
+      `#!/usr/bin/env node\n${imported}`
+    );
+  });
+
+  it('steps over a comment of several lines and an escaped quote', () => {
+    expect(prepend('/*\n * MIT\n */\n"use client" /* a\nb */ var a = 1;')).toBe(
+      `/*\n * MIT\n */\n"use client"\n${imported} /* a\nb */ var a = 1;`
+    );
+    expect(prepend(`'it\\'s';"\\"a\\"";var a = 1;`)).toBe(
+      `'it\\'s';"\\"a\\"";${imported}var a = 1;`
+    );
+  });
+
+  it.each([
+    '.b',
+    ', b',
+    '(b)',
+    '[b]',
+    '`b`',
+    '* b',
+    '/ b',
+    '% b',
+    '& b',
+    '| b',
+    '^ b',
+    '< b',
+    '> b',
+    '== b',
+    '? b : c',
+    '+ b',
+    '- b',
+    '!= b',
+    'in b',
+    'instanceof b',
+  ])(
+    'sees no directive in a string that the next line continues: %s',
+    (rest) => {
+      const code = `"use client"\n${rest};\n`;
+
+      expect(prepend(code)).toBe(`${imported}${code}`);
+    }
+  );
+
+  it.each(['++b', '--b', 'index()', 'instanceofB()'])(
+    'sees a directive above a line that starts a new statement: %s',
+    (rest) => {
+      const code = `\n${rest};\n`;
+
+      expect(prepend(`"use client"${code}`)).toBe(
+        `"use client"\n${imported}${code}`
+      );
+    }
+  );
+});
+
+describe('hasCssLoadStatement', () => {
+  it.each([
+    ['a template', 'export const a = `a();import "./button.wyw-in-js.css"`;\n'],
+    [
+      'a template with a line break after it',
+      'export const a = `a();import "./button.wyw-in-js.css";\nb()`;\n',
+    ],
+    ['a string', `export const a = 'a();import "./button.wyw-in-js.css"';\n`],
+    ['a comment', '/* a();import "./button.wyw-in-js.css" */\nvar a = 1;\n'],
+  ])('does not take the text of an import in %s for the import', (_, code) => {
+    expect(hasCssLoadStatement(code, specifier, 'es')).toBe(false);
+  });
+
+  describe.each(['es', 'cjs'])('in %s output', (format) => {
+    it.each([
+      'var a = 1;\n',
+      '"use client";\nvar a = 1;\n',
+      '"use client"\nvar a = 1;\n',
+      '#!/usr/bin/env node\nvar a = 1;\n',
+      '#!/usr/bin/env node\n"use client";var a = 1;\n',
+    ])('finds the statement that was added to %j', (code) => {
+      expect(hasCssLoadStatement(code, specifier, format)).toBe(false);
+      expect(
+        hasCssLoadStatement(prepend(code, format), specifier, format)
+      ).toBe(true);
+    });
   });
 });

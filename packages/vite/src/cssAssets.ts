@@ -216,7 +216,7 @@ export const escapeForRegExp = (value: string): string =>
 
 export const hasStaticImport = (code: string, specifier: string): boolean =>
   new RegExp(
-    `(^|[;\\n])\\s*import\\s*(?:["']${escapeForRegExp(
+    `(^|\\n)\\s*import\\s*(?:["']${escapeForRegExp(
       specifier
     )}["']|[^\\n;]+\\s+from\\s+["']${escapeForRegExp(specifier)}["'])`,
     'm'
@@ -235,15 +235,6 @@ export const getCssLoadStatement = (
   format === 'cjs'
     ? `require(${JSON.stringify(specifier)});\n`
     : `import ${JSON.stringify(specifier)};\n`;
-
-export const hasCssLoadStatement = (
-  code: string,
-  specifier: string,
-  format: unknown
-): boolean =>
-  format === 'cjs'
-    ? hasRequireCall(code, specifier)
-    : hasStaticImport(code, specifier);
 
 const TRIVIA = /(?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*/y;
 const STRING_LITERAL = /"(?:[^"\\\n\r]|\\[\s\S])*"|'(?:[^'\\\n\r]|\\[\s\S])*'/y;
@@ -279,30 +270,44 @@ const findDirectivePrologueEnd = (code: string, from: number): number => {
     : from;
 };
 
+/** Where the load statement goes: after a hashbang and the directives. */
+const getCssLoadPosition = (code: string): number =>
+  findDirectivePrologueEnd(
+    code,
+    code.startsWith('#!') ? code.indexOf('\n') + 1 : 0
+  );
+
+export const hasCssLoadStatement = (
+  code: string,
+  specifier: string,
+  format: unknown
+): boolean =>
+  format === 'cjs'
+    ? hasRequireCall(code, specifier)
+    : hasStaticImport(code, specifier) ||
+      code.startsWith(
+        getCssLoadStatement(format, specifier),
+        getCssLoadPosition(code)
+      );
+
 export const prependCssLoadStatement = (
   code: string,
   specifier: string,
   format: unknown
 ): string => {
   const statement = getCssLoadStatement(format, specifier);
-  let insertAt = 0;
 
-  if (code.startsWith('#!')) {
-    const lineBreakIndex = code.indexOf('\n');
-    if (lineBreakIndex >= 0) {
-      insertAt = lineBreakIndex + 1;
-    } else {
-      return `${code}\n${statement}`;
-    }
+  if (code.startsWith('#!') && !code.includes('\n')) {
+    return `${code}\n${statement}`;
   }
 
   // A directive counts only above every other statement, imports included.
-  const prologueEnd = findDirectivePrologueEnd(code, insertAt);
-  const separator =
-    prologueEnd > insertAt && code[prologueEnd - 1] !== ';' ? '\n' : '';
+  const position = getCssLoadPosition(code);
+  const endsWithoutSemicolon = /["']/.test(code.charAt(position - 1));
+  const separator = endsWithoutSemicolon ? '\n' : '';
 
-  return `${code.slice(0, prologueEnd)}${separator}${statement}${code.slice(
-    prologueEnd
+  return `${code.slice(0, position)}${separator}${statement}${code.slice(
+    position
   )}`;
 };
 
