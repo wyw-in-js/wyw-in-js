@@ -169,8 +169,11 @@ const minifyClassNames =
   this.options.processors?.dxstyle?.minifyClassNames ?? false;
 ```
 
-`this.options.outputMetadata` tells whether the build writes metadata. A processor can skip work that only feeds the
-metadata when it is `false`. It is optional, so treat `undefined` as unknown.
+`this.options.outputMetadata` is the WyW option [`outputMetadata`](/configuration#options): it tells whether the
+transform returns metadata. `true` does not promise a metadata file, which depends on the integration, and `undefined`
+means unknown, because the field is optional in the type. When the option is `false`, a processor can skip work that
+only feeds the metadata, but it should still push its artifact to `this.artifacts`, even with empty data: leaving the
+artifact out can change which imports the generated code keeps.
 
 ## Static Evaluation Contract
 
