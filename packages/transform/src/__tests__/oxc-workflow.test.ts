@@ -23,7 +23,14 @@ import { withDefaultServices } from '../transform/helpers/withDefaultServices';
 import { Entrypoint } from '../transform/Entrypoint';
 import { transform as transformFile } from '../transform';
 
+import { seenOutputMetadata } from './__fixtures__/test-output-metadata-processor';
+
 const processorFile = join(__dirname, '__fixtures__', 'test-css-processor.js');
+const outputMetadataProcessorFile = join(
+  __dirname,
+  '__fixtures__',
+  'test-output-metadata-processor.js'
+);
 const linariaStyledProcessorFile = join(
   __dirname,
   '__fixtures__',
@@ -361,6 +368,40 @@ describe('explicit Oxc workflow', () => {
     );
     expect(result.metadata?.rules).toEqual(result.rules);
   });
+
+  it.each([true, false])(
+    'passes outputMetadata: %p to processors in preeval and collect',
+    async (outputMetadata) => {
+      seenOutputMetadata.length = 0;
+
+      await transformFile(
+        {
+          options: {
+            filename: join(__dirname, 'output-metadata-source.js'),
+            preprocessor: 'none',
+            root: __dirname,
+            pluginOptions: createPluginOptions({
+              outputMetadata,
+              tagResolver: () => outputMetadataProcessorFile,
+            }),
+          },
+        },
+        dedent`
+          import { css } from 'test-css-processor';
+
+          export const className = css\`
+            color: red;
+          \`;
+        `,
+        async () => null
+      );
+
+      expect(seenOutputMetadata).toEqual([
+        ['preeval', outputMetadata],
+        ['collect', outputMetadata],
+      ]);
+    }
+  );
 
   it('loads imported interpolation dependencies through the Oxc prepare path', async () => {
     const root = mkdtempSync(join(tmpdir(), 'wyw-oxc-workflow-'));
