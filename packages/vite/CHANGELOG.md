@@ -1,5 +1,18 @@
 # @wyw-in-js/vite
 
+## 2.11.0
+
+### Minor Changes
+
+- Bump versions
+
+### Patch Changes
+
+- b67cfc9: Keep `'use client'` and other directives at the top of the chunks of a `preserveModules` build. In ES module output the import of the extracted CSS was written above them, so React no longer saw a client component there. The import now follows the directives, as the `require()` of CommonJS output already did. In both formats, comments around a directive and a missing semicolon after it no longer matter.
+- Updated dependencies
+  - @wyw-in-js/shared@2.11.0
+  - @wyw-in-js/transform@2.11.0
+
 ## 2.10.0
 
 ### Minor Changes
