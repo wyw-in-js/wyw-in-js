@@ -1,6 +1,6 @@
 {
   "name": "@wyw-in-js/transform",
-  "version": "2.10.0",
+  "version": "2.11.0",
   "type": "module",
   "dependencies": {
     "@jridgewell/remapping": "^2.3.5",

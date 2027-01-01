@@ -1,5 +1,17 @@
 # `@wyw-in-js/turbopack-loader`
 
+## 2.11.0
+
+### Minor Changes
+
+- Bump versions
+
+### Patch Changes
+
+- Updated dependencies
+  - @wyw-in-js/shared@2.11.0
+  - @wyw-in-js/transform@2.11.0
+
 ## 2.10.0
 
 ### Minor Changes

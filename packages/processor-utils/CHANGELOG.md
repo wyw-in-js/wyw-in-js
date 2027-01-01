@@ -1,5 +1,16 @@
 # @wyw-in-js/processor-utils
 
+## 2.11.0
+
+### Minor Changes
+
+- 5abf2ad: Declare `outputMetadata` in `IOptions`. The transform already passes it to processors, so a processor can now read `this.options.outputMetadata` without a cast.
+
+### Patch Changes
+
+- Updated dependencies
+  - @wyw-in-js/shared@2.11.0
+
 ## 2.10.0
 
 ### Minor Changes
