@@ -236,6 +236,47 @@ export const getCssLoadStatement = (
     ? `require(${JSON.stringify(specifier)});\n`
     : `import ${JSON.stringify(specifier)};\n`;
 
+const TRIVIA = /(?:\s|\/\/.*|\/\*[\s\S]*?\*\/)*/y;
+const STRING_LITERAL = /"(?:[^"\\\n\r]|\\[\s\S])*"|'(?:[^'\\\n\r]|\\[\s\S])*'/y;
+// What makes a string at the end of a line the start of a longer expression.
+const CONTINUATION =
+  /[.,([`*/%&|^<>=?]|\+(?!\+)|-(?!-)|!=|(?:in|instanceof)(?![\w$])/y;
+
+const skip = (pattern: RegExp, code: string, from: number): number => {
+  const matcher = new RegExp(pattern);
+  matcher.lastIndex = from;
+  return matcher.test(code) ? matcher.lastIndex : from;
+};
+
+/**
+ * Finds the end of the directive prologue (`'use client'`, `"use strict"`)
+ * that starts at `from`, or returns `from` if there is none.
+ */
+const findDirectivePrologueEnd = (code: string, from: number): number => {
+  const literalStart = skip(TRIVIA, code, from);
+  const literalEnd = skip(STRING_LITERAL, code, literalStart);
+  if (literalEnd === literalStart) return from;
+
+  const next = skip(TRIVIA, code, literalEnd);
+  if (code[next] === ';') return findDirectivePrologueEnd(code, next + 1);
+
+  const endsWithoutSemicolon =
+    next === code.length ||
+    (/[\n\r\u2028\u2029]/.test(code.slice(literalEnd, next)) &&
+      skip(CONTINUATION, code, next) === next);
+
+  return endsWithoutSemicolon
+    ? findDirectivePrologueEnd(code, literalEnd)
+    : from;
+};
+
+/** Where the load statement goes: after a hashbang and the directives. */
+const getCssLoadPosition = (code: string): number =>
+  findDirectivePrologueEnd(
+    code,
+    code.startsWith('#!') ? code.indexOf('\n') + 1 : 0
+  );
+
 export const hasCssLoadStatement = (
   code: string,
   specifier: string,
@@ -243,7 +284,11 @@ export const hasCssLoadStatement = (
 ): boolean =>
   format === 'cjs'
     ? hasRequireCall(code, specifier)
-    : hasStaticImport(code, specifier);
+    : hasStaticImport(code, specifier) ||
+      code.startsWith(
+        getCssLoadStatement(format, specifier),
+        getCssLoadPosition(code)
+      );
 
 export const prependCssLoadStatement = (
   code: string,
@@ -251,29 +296,19 @@ export const prependCssLoadStatement = (
   format: unknown
 ): string => {
   const statement = getCssLoadStatement(format, specifier);
-  let insertAt = 0;
 
-  if (code.startsWith('#!')) {
-    const lineBreakIndex = code.indexOf('\n');
-    if (lineBreakIndex >= 0) {
-      insertAt = lineBreakIndex + 1;
-    } else {
-      return `${code}\n${statement}`;
-    }
+  if (code.startsWith('#!') && !code.includes('\n')) {
+    return `${code}\n${statement}`;
   }
 
-  if (format === 'cjs') {
-    const directiveMatch =
-      /^(?:\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*');)+/.exec(
-        code.slice(insertAt)
-      );
+  // A directive counts only above every other statement, imports included.
+  const position = getCssLoadPosition(code);
+  const endsWithoutSemicolon = /["']/.test(code.charAt(position - 1));
+  const separator = endsWithoutSemicolon ? '\n' : '';
 
-    if (directiveMatch) {
-      insertAt += directiveMatch[0].length;
-    }
-  }
-
-  return `${code.slice(0, insertAt)}${statement}${code.slice(insertAt)}`;
+  return `${code.slice(0, position)}${separator}${statement}${code.slice(
+    position
+  )}`;
 };
 
 export const getWywCssAssetFileNames = (
