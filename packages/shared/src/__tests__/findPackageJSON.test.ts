@@ -167,6 +167,34 @@ describe('findPackageJSON', () => {
     );
   });
 
+  it('finds a package whose exports has no entry for its bare name', () => {
+    const packageName = 'wyw-find-pkg-subpath-only';
+    const packageDir = path.join(root, 'node_modules', packageName);
+    writeJSON(path.join(packageDir, 'package.json'), {
+      name: packageName,
+      exports: { './index.js': './index.js' },
+    });
+    writeFileSync(path.join(packageDir, 'index.js'), 'export default {};\n');
+
+    expect(findPackageJSON(packageName, path.join(root, 'src/a.ts'))).toBe(
+      path.join(packageDir, 'package.json')
+    );
+  });
+
+  it('finds a scoped package whose exports has no entry for its bare name', () => {
+    const packageName = '@wyw/find-pkg-scoped-subpath-only';
+    const packageDir = path.join(root, 'node_modules', packageName);
+    writeJSON(path.join(packageDir, 'package.json'), {
+      name: packageName,
+      exports: { './entry.js': { import: './entry.js' } },
+    });
+    writeFileSync(path.join(packageDir, 'entry.js'), 'export default {};\n');
+
+    expect(findPackageJSON(packageName, path.join(root, 'src/a.ts'))).toBe(
+      path.join(packageDir, 'package.json')
+    );
+  });
+
   it('finds the nearest package.json for "."', () => {
     writeJSON(path.join(root, 'nested', 'package.json'), {
       name: 'nested-package',

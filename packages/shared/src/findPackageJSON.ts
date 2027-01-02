@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'fs';
-import { dirname, isAbsolute, join } from 'path';
+import { existsSync, readFileSync, realpathSync } from 'fs';
+import { basename, dirname, isAbsolute, join } from 'path';
 import { createRequire } from 'module';
 import findUp from 'find-up';
 
@@ -20,6 +20,57 @@ function findSelfPackageJSON(pkgName: string, filename: string) {
 }
 
 type NearestPackageJSON = (resolved: string) => string | undefined;
+
+function packageNameFromSpecifier(specifier: string): string | undefined {
+  if (
+    specifier.startsWith('.') ||
+    specifier.startsWith('#') ||
+    isAbsolute(specifier)
+  ) {
+    return undefined;
+  }
+
+  const [first, second] = specifier.split('/');
+  if (!first) return undefined;
+  if (first.startsWith('@')) {
+    return second ? `${first}/${second}` : undefined;
+  }
+
+  return first;
+}
+
+function findPackageFromNodeModules(
+  pkgName: string,
+  filename: string,
+  nearestPackageJSON: NearestPackageJSON
+): string | undefined {
+  const packageName = packageNameFromSpecifier(pkgName);
+  if (!packageName) return undefined;
+
+  let current = dirname(filename);
+  let previous = '';
+  while (current !== previous) {
+    if (basename(current) !== 'node_modules') {
+      const packageJSONPath = join(
+        current,
+        'node_modules',
+        packageName,
+        'package.json'
+      );
+      if (existsSync(packageJSONPath)) {
+        try {
+          return nearestPackageJSON(realpathSync(packageJSONPath));
+        } catch {
+          return nearestPackageJSON(packageJSONPath);
+        }
+      }
+    }
+    previous = current;
+    current = dirname(current);
+  }
+
+  return undefined;
+}
 
 function findPackageJSONUncached(
   pkgName: string,
@@ -49,7 +100,9 @@ function findPackageJSONUncached(
       if (filename) {
         // Bun doesn't expose workspace packages via `require.resolve`, but tests
         // and tooling can still reference the current package by name.
-        const selfPackageJSON = findSelfPackageJSON(pkgName, filename);
+        const packageName = packageNameFromSpecifier(pkgName);
+        const selfPackageJSON =
+          packageName && findSelfPackageJSON(packageName, filename);
         if (selfPackageJSON) {
           return selfPackageJSON;
         }
@@ -71,19 +124,48 @@ function findPackageJSONUncached(
       }
 
       if (skipPathsOptions && filename) {
-        return findPackageJSONUncached(pkgName, null, nearestPackageJSON);
+        const withoutPaths = findPackageJSONUncached(
+          pkgName,
+          null,
+          nearestPackageJSON
+        );
+        if (withoutPaths) {
+          return withoutPaths;
+        }
+      }
+
+      if (filename) {
+        return findPackageFromNodeModules(
+          pkgName,
+          filename,
+          nearestPackageJSON
+        );
       }
 
       return undefined;
     }
 
     if (code === 'ERR_PACKAGE_PATH_NOT_EXPORTED') {
-      // See https://github.com/wyw-in-js/wyw-in-js/issues/43
-      // `require` can't resolve ESM-only packages. We can use the `resolve`
-      // package here, but it does not solve all cases because `pkgName`
-      // can be an alias and should be resolved by a bundler. However, we can't use
-      // `resolve` from a bundler because it is async. The good news is that in that
-      // specific case, we can just ignore those packages. For now.
+      // See https://github.com/wyw-in-js/wyw-in-js/issues/43.
+      // `require` only matches the conditions of `require()`. A package can
+      // export an entry only through `import` or omit its bare name from
+      // `exports`, so locate its package root directly instead of dropping it.
+      if (filename) {
+        const packageName = packageNameFromSpecifier(pkgName);
+        if (packageName) {
+          const selfPackageJSON = findSelfPackageJSON(packageName, filename);
+          if (selfPackageJSON) {
+            return selfPackageJSON;
+          }
+        }
+
+        return findPackageFromNodeModules(
+          pkgName,
+          filename,
+          nearestPackageJSON
+        );
+      }
+
       return undefined;
     }
 
