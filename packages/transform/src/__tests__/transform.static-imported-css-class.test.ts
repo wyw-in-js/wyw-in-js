@@ -69,6 +69,37 @@ describe('static strategy with a css class imported from another module', () => 
     rmSync(root, { force: true, recursive: true });
   });
 
+  it('resolves an imported class aliased next to a runtime call', async () => {
+    writeFileSync(
+      join(root, 'styles.ts'),
+      "import { css } from 'test-css-processor'; export const marker = css`color: blue;`;"
+    );
+    writeFileSync(
+      join(root, 'component.ts'),
+      dedent`
+        import { cx } from 'test-css-processor';
+        import { marker } from './styles';
+        export const alias = marker;
+        const wrap = (fn) => fn;
+        export const render = wrap(() => cx(marker));
+      `
+    );
+    const entryFile = join(root, 'entry.ts');
+    writeFileSync(
+      entryFile,
+      dedent`
+        import { css } from 'test-css-processor';
+        import { alias } from './component';
+        export const parent = css\`.${'${alias}'} { color: red; }\`;
+      `
+    );
+
+    const result = await run(root, entryFile);
+    expect(result.code).toContain('./component');
+    expect(result.dependencies).toContain(join(root, 'component.ts'));
+    expect(result.cssText).toContain('color:red');
+  });
+
   it('resolves every interpolation when no css class is imported', async () => {
     const entryFile = join(root, 'without-class.ts');
     writeFileSync(
