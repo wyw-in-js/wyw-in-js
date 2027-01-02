@@ -310,14 +310,29 @@ export function* resolveStaticExport(
     }
   }
 
-  const staticDependencies = collectStaticExpressionDependencies(
+  const dependencyOptions = {
+    ...(preResolvedLocals ? { preResolvedLocals } : {}),
+    ...(staticHelperLocals.size > 0 ? { staticHelperLocals } : {}),
+  };
+  let staticDependencies = collectStaticExpressionDependencies(
     program,
     target,
-    {
-      ...(preResolvedLocals ? { preResolvedLocals } : {}),
-      ...(staticHelperLocals.size > 0 ? { staticHelperLocals } : {}),
-    }
+    dependencyOptions
   );
+  // A helper cannot mutate a class string. For a direct alias of an import,
+  // defer the call argument check until the imported value is known.
+  let deferredImport: string | undefined;
+  if (!staticDependencies && target.expression.type === 'Identifier') {
+    const name = target.expression.name;
+    const retry = collectStaticExpressionDependencies(program, target, {
+      ...dependencyOptions,
+      ignoredMutableCallArgumentNames: new Set([name]),
+    });
+    if (retry?.imports.some((binding) => binding.local === name)) {
+      deferredImport = name;
+      staticDependencies = retry;
+    }
+  }
   if (!staticDependencies) {
     debugStaticResolve(action, {
       exported: exportedName,
@@ -471,6 +486,10 @@ export function* resolveStaticExport(
     resolved.sideEffectDependencies?.forEach((item) =>
       sideEffectDependencies.add(item)
     );
+  }
+
+  if (deferredImport && typeof env.get(deferredImport) !== 'string') {
+    return finish(null);
   }
 
   // Seed env with the source file's selector-only processor class names

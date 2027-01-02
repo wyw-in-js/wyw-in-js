@@ -95,6 +95,8 @@ describe('static strategy with a css class imported from another module', () => 
     );
 
     const result = await run(root, entryFile);
+    expect(result.code).toContain('./component');
+    expect(result.dependencies).toContain(join(root, 'component.ts'));
     expect(result.cssText).toContain('color:red');
   });
 
