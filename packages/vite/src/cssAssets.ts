@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { existsSync } from 'fs';
 import path from 'path';
 
 import type { ModuleNode, ResolvedConfig } from 'vite';
@@ -416,4 +417,45 @@ export const getWywCssAssetFileNames = (
 
     return `${prefix}${dir}/${template.slice(idx)}`;
   };
+};
+
+/**
+ * A module served from a transform cache (vitest 5 keeps one on disk) still
+ * imports its `<module>.wyw-in-js.css`, but the plugin never transformed it in
+ * this process. The stylesheet is named after its module, so find that module.
+ * `id` may be absolute or relative to the root (`/src/button.styles...`).
+ */
+export const findSourceOfGeneratedCss = (
+  rawId: string,
+  root: string,
+  supportedModuleExtensions: ReadonlySet<string>
+): { cssFilename: string; source: string } | undefined => {
+  const suffix = '.wyw-in-js.css';
+  const id = normalizeToPosix(rawId);
+  if (id.startsWith('\0') || !id.endsWith(suffix)) return undefined;
+
+  const candidates = [id];
+  if (id.startsWith('/')) {
+    const fromRoot = normalizeToPosix(path.join(root, `.${id}`));
+    if (isInside(fromRoot, normalizeToPosix(root))) candidates.push(fromRoot);
+  }
+
+  for (const cssFilename of candidates) {
+    const base = cssFilename.slice(0, -suffix.length);
+    for (const extension of supportedModuleExtensions) {
+      if (existsSync(base + extension)) {
+        return { cssFilename, source: base + extension };
+      }
+    }
+    // A file whose extension is not stripped, such as `Card.vue`.
+    const extension = path.extname(base);
+    if (
+      extension &&
+      !supportedModuleExtensions.has(extension) &&
+      existsSync(base)
+    ) {
+      return { cssFilename, source: base };
+    }
+  }
+  return undefined;
 };
